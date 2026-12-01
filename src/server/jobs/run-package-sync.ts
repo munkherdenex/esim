@@ -1,15 +1,12 @@
 import { pool } from '@/db';
-import { createEsimProvider } from '@/server/esim';
+import { getEsimProvider } from '@/server/esim';
 import { syncPackages } from '@/server/packages/sync-packages';
 import { getPricingConfig } from '@/server/pricing/get-pricing-config';
 
 async function main() {
   try {
-    const count = await syncPackages(
-      createEsimProvider(),
-      await getPricingConfig(),
-    );
-    console.info(`Synced ${count} eSIM packages`);
+    const summary = await syncPackages(getEsimProvider(), await getPricingConfig());
+    console.info('Package sync finished', summary);
   } finally {
     await pool.end();
   }
