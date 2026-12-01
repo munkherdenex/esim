@@ -2,13 +2,19 @@ import { randomUUID } from 'node:crypto';
 import type {
   CreateInvoiceInput,
   CreatedInvoice,
+  InvoicePayment,
   PaymentProvider,
-  PaymentVerification,
 } from './types';
 
+/**
+ * Local stand-in for QPay. A payment exists once someone presses the mock
+ * "pay" button on the payment page, which records MOCK_PAYMENT_CONFIRMED.
+ */
 export class MockPaymentProvider implements PaymentProvider {
   constructor(
-    private readonly hasMockPayment: (invoiceId: string) => Promise<boolean>,
+    private readonly findMockPayment: (
+      invoiceId: string,
+    ) => Promise<{ amountMnt: number } | undefined>,
   ) {}
 
   async createInvoice(_input: CreateInvoiceInput): Promise<CreatedInvoice> {
@@ -21,10 +27,18 @@ export class MockPaymentProvider implements PaymentProvider {
     };
   }
 
-  async checkPayment(invoiceId: string): Promise<PaymentVerification> {
-    return {
-      paid: await this.hasMockPayment(invoiceId),
-      transactionCount: 0,
-    };
+  async checkPayment(invoiceId: string): Promise<InvoicePayment[]> {
+    const payment = await this.findMockPayment(invoiceId);
+    if (!payment) return [];
+    return [
+      {
+        paymentId: `mock-payment-${invoiceId}`,
+        status: 'PAID',
+        amount: payment.amountMnt,
+        currency: 'MNT',
+      },
+    ];
   }
+
+  async cancelInvoice(): Promise<void> {}
 }

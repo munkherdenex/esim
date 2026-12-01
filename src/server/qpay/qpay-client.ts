@@ -2,49 +2,17 @@ import { z } from 'zod';
 import type {
   CreateInvoiceInput,
   CreatedInvoice,
+  InvoicePayment,
   PaymentProvider,
-  PaymentVerification,
 } from './types';
 
-const invoiceProfileSchema = z
-  .object({
-    invoice_code: z.string().min(1),
-    sender_invoice_no: z.string().min(1),
-    sender_branch_code: z.string().min(1),
-    sender_branch_data: z.record(z.string(), z.unknown()),
-    sender_staff_code: z.string().min(1),
-    sender_staff_data: z.record(z.string(), z.unknown()),
-    sender_terminal_code: z.string().min(1),
-    sender_terminal_data: z.record(z.string(), z.unknown()),
-    invoice_receiver_code: z.string().min(1),
-    invoice_receiver_data: z.record(z.string(), z.unknown()),
-    invoice_description: z.string(),
-    enable_expiry: z.literal(true),
-    allow_partial: z.literal(false),
-    minimum_amount: z.number().nonnegative(),
-    allow_exceed: z.literal(false),
-    maximum_amount: z.number().positive(),
-    amount: z.number().positive(),
-    callback_url: z.string().url(),
-    allow_subscribe: z.literal(false),
-    subscription_interval: z.string(),
-    subscription_webhook: z.string(),
-    note: z.string(),
-    calculate_vat: z.boolean(),
-    tax_customer_code: z.string(),
-    line_tax_code: z.string(),
-    district_code: z.string(),
-    tax_type: z.string(),
-    lines: z.array(z.unknown()),
-    transactions: z.array(z.unknown()),
-    lottery: z.array(z.unknown()),
-  })
-  .passthrough();
-
-export type QPayInvoiceProfile = z.infer<typeof invoiceProfileSchema>;
+// Reference: QPay Merchant API v2 (developer.qpay.mn, Postman export).
+// Shapes of the token, invoice, empty payment-check and cancel responses were
+// confirmed against merchant-sandbox.qpay.mn with the public test merchant.
 
 const tokenResponseSchema = z.object({
   access_token: z.string().min(1),
+  // Documented as a Unix timestamp (seconds), not a duration.
   expires_in: z.number().positive(),
 });
 
@@ -65,16 +33,30 @@ const invoiceResponseSchema = z.object({
     .default([]),
 });
 
-const paymentCheckResponseSchema = z.object({
-  count: z.number().int().nonnegative(),
-  rows: z.array(z.record(z.string(), z.unknown())),
+const amountSchema = z.union([
+  z.number(),
+  z
+    .string()
+    .regex(/^\d+(\.\d+)?$/)
+    .transform(Number),
+]);
+
+/**
+ * QPay's public docs do not publish an example of a paid row. This schema is
+ * intentionally strict: a row missing any of these fields makes the check
+ * throw (and the order stays unpaid) rather than being guessed at.
+ */
+const paymentRowSchema = z.object({
+  payment_id: z.union([z.string().min(1), z.number()]).transform(String),
+  payment_status: z.string().min(1),
+  payment_amount: amountSchema,
+  payment_currency: z.string().optional().nullable(),
 });
 
-type RequestOptions = {
-  method: 'GET' | 'POST';
-  path: string;
-  body?: unknown;
-};
+const paymentCheckResponseSchema = z.object({
+  count: z.number().int().nonnegative(),
+  rows: z.array(z.unknown()),
+});
 
 export class QPayApiError extends Error {
   constructor(
@@ -93,11 +75,8 @@ export class QPayClient implements PaymentProvider {
   private readonly baseUrl: string;
 
   constructor(
-    private readonly credentials: {
-      clientId: string;
-      clientSecret: string;
-    },
-    private readonly invoiceProfile: QPayInvoiceProfile,
+    private readonly credentials: { clientId: string; clientSecret: string },
+    private readonly invoiceCode: string,
     environment: 'sandbox' | 'production',
     private readonly fetcher: typeof fetch = fetch,
   ) {
@@ -107,41 +86,21 @@ export class QPayClient implements PaymentProvider {
         : 'https://merchant.qpay.mn';
   }
 
-  static parseInvoiceProfile(rawProfile: string): QPayInvoiceProfile {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(rawProfile);
-    } catch (error) {
-      throw new Error(
-        `QPAY_INVOICE_PROFILE_JSON is not valid JSON: ${
-          error instanceof Error ? error.message : 'unknown parse error'
-        }`,
-      );
-    }
-    return invoiceProfileSchema.parse(parsed);
-  }
-
   async createInvoice(input: CreateInvoiceInput): Promise<CreatedInvoice> {
-    const invoiceBody = {
-      ...this.invoiceProfile,
+    const result = await this.request('POST', '/v2/invoice', {
+      invoice_code: this.invoiceCode,
       sender_invoice_no: input.senderInvoiceNo,
+      invoice_receiver_code: input.receiverCode,
       invoice_description: input.description,
       amount: input.amountMnt,
       callback_url: input.callbackUrl,
-    };
-
-    const result = await this.request({
-      method: 'POST',
-      path: '/v2/invoice',
-      body: invoiceBody,
     });
     const parsed = invoiceResponseSchema.safeParse(result);
     if (!parsed.success) {
       throw new QPayApiError(
-        `QPay invoice response did not match the documented schema: ${parsed.error.message}`,
+        `QPay invoice response did not match the expected schema: ${parsed.error.message}`,
       );
     }
-
     return {
       invoiceId: parsed.data.invoice_id,
       qrText: parsed.data.qr_text,
@@ -151,58 +110,66 @@ export class QPayClient implements PaymentProvider {
     };
   }
 
-  async checkPayment(invoiceId: string): Promise<PaymentVerification> {
-    const result = await this.request({
-      method: 'POST',
-      path: '/v2/payment/check',
-      body: {
-        object_type: 'INVOICE',
-        object_id: invoiceId,
-        offset: {
-          page_number: 1,
-          page_limit: 100,
-        },
-      },
+  async checkPayment(invoiceId: string): Promise<InvoicePayment[]> {
+    const result = await this.request('POST', '/v2/payment/check', {
+      object_type: 'INVOICE',
+      object_id: invoiceId,
+      offset: { page_number: 1, page_limit: 100 },
     });
     const parsed = paymentCheckResponseSchema.safeParse(result);
     if (!parsed.success) {
       throw new QPayApiError(
-        `QPay payment-check response did not match the documented schema: ${parsed.error.message}`,
+        `QPay payment-check response did not match the expected schema: ${parsed.error.message}`,
       );
     }
 
-    if (parsed.data.count === 0 && parsed.data.rows.length === 0) {
-      return { paid: false, transactionCount: 0 };
-    }
-
-    throw new QPayApiError(
-      'QPay returned payment-check rows, but the official positive-payment response schema has not been confirmed; refusing to mark the order paid',
-    );
+    return parsed.data.rows.map((row, index) => {
+      const parsedRow = paymentRowSchema.safeParse(row);
+      if (!parsedRow.success) {
+        const keys =
+          row && typeof row === 'object' ? Object.keys(row).join(', ') : typeof row;
+        throw new QPayApiError(
+          `QPay payment-check row ${index} has an unrecognised shape (fields: ${keys}); refusing to treat it as paid`,
+        );
+      }
+      return {
+        paymentId: parsedRow.data.payment_id,
+        status: parsedRow.data.payment_status.toUpperCase(),
+        amount: parsedRow.data.payment_amount,
+        currency: parsedRow.data.payment_currency ?? undefined,
+      };
+    });
   }
 
-  private async request({ method, path, body }: RequestOptions): Promise<unknown> {
-    const accessToken = await this.getAccessToken();
-    let response = await this.sendRequest(method, path, body, accessToken);
-    if (response.status === 401) {
+  async cancelInvoice(invoiceId: string): Promise<void> {
+    await this.request('DELETE', `/v2/invoice/${encodeURIComponent(invoiceId)}`);
+  }
+
+  private async request(
+    method: 'GET' | 'POST' | 'DELETE',
+    path: string,
+    body?: unknown,
+  ): Promise<unknown> {
+    let response = await this.send(method, path, body, await this.getAccessToken());
+    // Docs: on 401/403 fetch a new token and retry the request at most once.
+    if (response.status === 401 || response.status === 403) {
       this.accessToken = undefined;
       this.accessTokenExpiresAt = 0;
-      response = await this.sendRequest(
-        method,
-        path,
-        body,
-        await this.getAccessToken(),
-      );
+      response = await this.send(method, path, body, await this.getAccessToken());
     }
-
     if (!response.ok) {
+      const detail = await response.text().catch(() => '');
       throw new QPayApiError(
-        `QPay request to ${path} failed with HTTP ${response.status}`,
+        `QPay ${method} ${path} failed with HTTP ${response.status}${
+          detail ? `: ${detail.slice(0, 300)}` : ''
+        }`,
         response.status,
       );
     }
-
+    const text = await response.text();
+    if (!text) return {};
     try {
-      return await response.json();
+      return JSON.parse(text);
     } catch (error) {
       throw new QPayApiError(
         `QPay returned invalid JSON for ${path}: ${
@@ -213,8 +180,8 @@ export class QPayClient implements PaymentProvider {
     }
   }
 
-  private async sendRequest(
-    method: RequestOptions['method'],
+  private send(
+    method: string,
     path: string,
     body: unknown,
     accessToken: string,
@@ -231,22 +198,13 @@ export class QPayClient implements PaymentProvider {
   }
 
   private async getAccessToken(): Promise<string> {
-    if (
-      this.accessToken &&
-      Date.now() < this.accessTokenExpiresAt - 30_000
-    ) {
+    if (this.accessToken && Date.now() < this.accessTokenExpiresAt - 60_000) {
       return this.accessToken;
     }
-
-    if (!this.tokenRequest) {
-      this.tokenRequest = this.fetchAccessToken();
-    }
-
-    try {
-      return await this.tokenRequest;
-    } finally {
+    this.tokenRequest ??= this.fetchAccessToken().finally(() => {
       this.tokenRequest = undefined;
-    }
+    });
+    return this.tokenRequest;
   }
 
   private async fetchAccessToken(): Promise<string> {
@@ -259,7 +217,6 @@ export class QPayClient implements PaymentProvider {
       },
       signal: AbortSignal.timeout(15_000),
     });
-
     if (!response.ok) {
       throw new QPayApiError(
         `QPay token request failed with HTTP ${response.status}`,
@@ -267,30 +224,19 @@ export class QPayClient implements PaymentProvider {
       );
     }
 
-    let responseBody: unknown;
-    try {
-      responseBody = await response.json();
-    } catch (error) {
-      throw new QPayApiError(
-        `QPay token response was invalid JSON: ${
-          error instanceof Error ? error.message : 'unknown parse error'
-        }`,
-        response.status,
-      );
-    }
-
-    const parsed = tokenResponseSchema.safeParse(responseBody);
+    const parsed = tokenResponseSchema.safeParse(await response.json().catch(() => null));
     if (!parsed.success) {
       throw new QPayApiError(
-        `QPay token response did not match the documented schema: ${parsed.error.message}`,
+        `QPay token response did not match the expected schema: ${parsed.error.message}`,
         response.status,
       );
     }
 
     this.accessToken = parsed.data.access_token;
-    const nowInSeconds = Date.now() / 1000;
+    const nowSeconds = Date.now() / 1000;
+    // Tolerate a duration as well, in case a merchant config returns one.
     this.accessTokenExpiresAt =
-      parsed.data.expires_in > nowInSeconds
+      parsed.data.expires_in > nowSeconds
         ? parsed.data.expires_in * 1000
         : Date.now() + parsed.data.expires_in * 1000;
     return this.accessToken;

@@ -6,47 +6,40 @@ import { MockPaymentProvider } from './mock-provider';
 import { QPayClient } from './qpay-client';
 import type { PaymentProvider } from './types';
 
-export function createPaymentProvider(): PaymentProvider {
-  if (env.QPAY_PROVIDER === 'qpay') {
-    if (
-      !env.QPAY_CLIENT_ID ||
-      !env.QPAY_CLIENT_SECRET ||
-      !env.QPAY_INVOICE_PROFILE_JSON
-    ) {
-      throw new Error('QPay credentials and invoice profile are required');
-    }
+let provider: PaymentProvider | undefined;
 
-    return new QPayClient(
-      {
-        clientId: env.QPAY_CLIENT_ID,
-        clientSecret: env.QPAY_CLIENT_SECRET,
-      },
-      QPayClient.parseInvoiceProfile(env.QPAY_INVOICE_PROFILE_JSON),
+/** One instance per process so the QPay access token is cached and reused. */
+export function getPaymentProvider(): PaymentProvider {
+  if (provider) return provider;
+
+  if (env.QPAY_PROVIDER === 'qpay') {
+    if (!env.QPAY_CLIENT_ID || !env.QPAY_CLIENT_SECRET || !env.QPAY_INVOICE_CODE) {
+      throw new Error('QPay credentials and invoice code are required');
+    }
+    provider = new QPayClient(
+      { clientId: env.QPAY_CLIENT_ID, clientSecret: env.QPAY_CLIENT_SECRET },
+      env.QPAY_INVOICE_CODE,
       env.QPAY_ENVIRONMENT,
     );
+    return provider;
   }
 
-  return new MockPaymentProvider(async (invoiceId) => {
-    const [order] = await db
-      .select({ id: orders.id })
+  provider = new MockPaymentProvider(async (invoiceId) => {
+    const [row] = await db
+      .select({ priceMnt: orders.priceMnt })
       .from(orders)
-      .where(eq(orders.qpayInvoiceId, invoiceId))
-      .limit(1);
-    if (!order) return false;
-
-    const [confirmation] = await db
-      .select({ id: orderEvents.id })
-      .from(orderEvents)
+      .innerJoin(orderEvents, eq(orderEvents.orderId, orders.id))
       .where(
         and(
-          eq(orderEvents.orderId, order.id),
+          eq(orders.qpayInvoiceId, invoiceId),
           eq(orderEvents.type, 'MOCK_PAYMENT_CONFIRMED'),
         ),
       )
       .limit(1);
-
-    return Boolean(confirmation);
+    return row ? { amountMnt: row.priceMnt } : undefined;
   });
+  return provider;
 }
 
-export type { PaymentProvider } from './types';
+export type * from './types';
+export { evaluateInvoicePayments } from './types';
