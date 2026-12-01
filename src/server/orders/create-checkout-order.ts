@@ -1,30 +1,51 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 import { env } from '@/lib/env';
 import { db } from '@/db';
-import { orderEvents, orders, packages } from '@/db/schema';
-import { createPaymentProvider } from '@/server/qpay';
-import { hashAccessToken } from './token';
+import { orders, packages } from '@/db/schema';
+import { getPaymentProvider } from '@/server/qpay';
+import { signValue } from '@/server/lib/signing';
+import { createPublicOrderCode, hashAccessToken } from './token';
 import { encryptAccessToken } from './encrypted-token';
+import { errorMessage, logOrderEvent, transitionOrder } from './events';
 
-const invoiceLifetimeMs = 30 * 60 * 1000;
+export const INVOICE_LIFETIME_MS = 30 * 60 * 1000;
+export const QPAY_CALLBACK_PURPOSE = 'qpay-callback';
 
 export type CheckoutOrderResult =
   | { kind: 'created' | 'existing'; publicCode: string; accessToken: string }
   | { kind: 'unavailable' }
-  | { kind: 'reconciliation-required'; publicCode: string }
+  | { kind: 'in-progress'; publicCode: string }
   | { kind: 'invoice-failed'; publicCode: string };
 
-export async function createCheckoutOrder(input: {
-  packageId: string;
-  customerPhone: string;
-  customerEmail?: string;
-  idempotencyKey: string;
-}): Promise<CheckoutOrderResult> {
-  const idempotencyHash = hashAccessToken(input.idempotencyKey);
-  const [existingOrder] = await db
+export type CheckoutInput =
+  | {
+      kind: 'ESIM';
+      packageId: string;
+      customerPhone: string;
+      customerEmail?: string;
+      /** Client-generated 64-hex key; doubles as the order page access token. */
+      idempotencyKey: string;
+    }
+  | {
+      kind: 'TOPUP';
+      packageId: string;
+      parentOrderId: string;
+      customerPhone: string;
+      customerEmail?: string | null;
+      idempotencyKey: string;
+    };
+
+export function buildQPayCallbackUrl(orderId: string): string {
+  const url = new URL('/api/qpay/callback', env.APP_URL);
+  url.searchParams.set('orderId', orderId);
+  url.searchParams.set('sig', signValue(QPAY_CALLBACK_PURPOSE, orderId));
+  return url.toString();
+}
+
+async function findByIdempotencyKey(idempotencyHash: string) {
+  const [existing] = await db
     .select({
-      id: orders.id,
       publicCode: orders.publicCode,
       status: orders.status,
       qpayInvoiceId: orders.qpayInvoiceId,
@@ -33,22 +54,32 @@ export async function createCheckoutOrder(input: {
     .from(orders)
     .where(eq(orders.checkoutIdempotencyKeyHash, idempotencyHash))
     .limit(1);
+  return existing;
+}
 
-  if (existingOrder) {
-    if (existingOrder.qpayInvoiceId) {
-      return {
-        kind: 'existing',
-        publicCode: existingOrder.publicCode,
-        accessToken: input.idempotencyKey,
-      };
-    }
-    if (existingOrder.qpayInvoiceAttemptedAt) {
-      return {
-        kind: 'reconciliation-required',
-        publicCode: existingOrder.publicCode,
-      };
-    }
+function resultForExisting(
+  existing: NonNullable<Awaited<ReturnType<typeof findByIdempotencyKey>>>,
+  accessToken: string,
+): CheckoutOrderResult {
+  if (existing.qpayInvoiceId) {
+    return { kind: 'existing', publicCode: existing.publicCode, accessToken };
   }
+  if (existing.status === 'EXPIRED') {
+    return { kind: 'invoice-failed', publicCode: existing.publicCode };
+  }
+  return { kind: 'in-progress', publicCode: existing.publicCode };
+}
+
+/**
+ * Creates the order row and its QPay invoice. Retrying with the same
+ * idempotency key (double-click, flaky network) returns the same order.
+ */
+export async function createCheckoutOrder(
+  input: CheckoutInput,
+): Promise<CheckoutOrderResult> {
+  const idempotencyHash = hashAccessToken(input.idempotencyKey);
+  const existing = await findByIdempotencyKey(idempotencyHash);
+  if (existing) return resultForExisting(existing, input.idempotencyKey);
 
   const [packageRecord] = await db
     .select({
@@ -57,120 +88,75 @@ export async function createCheckoutOrder(input: {
       dataGb: packages.dataGb,
       validityDays: packages.validityDays,
       priceMnt: packages.priceMnt,
+      packageType: packages.packageType,
     })
     .from(packages)
     .where(
-      and(eq(packages.id, input.packageId), eq(packages.isActive, true)),
+      and(
+        eq(packages.id, input.packageId),
+        eq(packages.isActive, true),
+        eq(packages.providerAvailable, true),
+        eq(packages.packageType, input.kind === 'ESIM' ? 'BASE' : 'TOPUP'),
+      ),
     )
     .limit(1);
-
-  if (!packageRecord) {
-    return { kind: 'unavailable' };
-  }
+  if (!packageRecord || packageRecord.priceMnt <= 0) return { kind: 'unavailable' };
 
   const orderId = randomUUID();
-  const publicCode = `HB${randomBytes(5).toString('hex').toUpperCase()}`;
-  const expiresAt = new Date(Date.now() + invoiceLifetimeMs);
-  const orderValues = {
-    id: orderId,
-    publicCode,
-    accessTokenHash: idempotencyHash,
-    accessTokenEncrypted: encryptAccessToken(input.idempotencyKey),
-    checkoutIdempotencyKeyHash: idempotencyHash,
-    customerPhone: input.customerPhone,
-    customerEmail: input.customerEmail ?? null,
-    packageId: packageRecord.id,
-    priceMnt: packageRecord.priceMnt,
-    providerTransactionId: randomUUID(),
-    expiresAt,
-  };
-
-  const insertedOrder = await db.transaction(async (transaction) => {
+  const publicCode = createPublicOrderCode();
+  const inserted = await db.transaction(async (transaction) => {
     const [created] = await transaction
       .insert(orders)
-      .values(orderValues)
-      .onConflictDoNothing({
-        target: orders.checkoutIdempotencyKeyHash,
+      .values({
+        id: orderId,
+        kind: input.kind,
+        parentOrderId: input.kind === 'TOPUP' ? input.parentOrderId : null,
+        publicCode,
+        accessTokenHash: idempotencyHash,
+        accessTokenEncrypted: encryptAccessToken(input.idempotencyKey),
+        checkoutIdempotencyKeyHash: idempotencyHash,
+        customerPhone: input.customerPhone,
+        customerEmail: input.customerEmail ?? null,
+        packageId: packageRecord.id,
+        priceMnt: packageRecord.priceMnt,
+        providerTransactionId: `holbo-${randomUUID()}`,
+        expiresAt: new Date(Date.now() + INVOICE_LIFETIME_MS),
+        qpayInvoiceAttemptedAt: new Date(),
       })
+      .onConflictDoNothing({ target: orders.checkoutIdempotencyKeyHash })
       .returning({ id: orders.id });
-
     if (!created) return false;
 
-    await transaction.insert(orderEvents).values({
-      orderId,
-      type: 'ORDER_CREATED',
-      message: 'Checkout order created',
-      details: {
-        packageId: packageRecord.id,
-        countryCode: packageRecord.countryCode,
-        priceMnt: packageRecord.priceMnt,
-      },
+    await logOrderEvent(transaction, orderId, 'ORDER_CREATED', 'Checkout order created', {
+      kind: input.kind,
+      packageId: packageRecord.id,
+      countryCode: packageRecord.countryCode,
+      dataGb: packageRecord.dataGb,
+      validityDays: packageRecord.validityDays,
+      priceMnt: packageRecord.priceMnt,
+      parentOrderId: input.kind === 'TOPUP' ? input.parentOrderId : undefined,
     });
-
     return true;
   });
 
-  if (!insertedOrder) {
-    const [concurrentOrder] = await db
-      .select({
-        id: orders.id,
-        publicCode: orders.publicCode,
-        qpayInvoiceId: orders.qpayInvoiceId,
-        qpayInvoiceAttemptedAt: orders.qpayInvoiceAttemptedAt,
-      })
-      .from(orders)
-      .where(eq(orders.checkoutIdempotencyKeyHash, idempotencyHash))
-      .limit(1);
-
-    if (!concurrentOrder) {
-      throw new Error('Checkout idempotency conflict without an existing order');
-    }
-    if (concurrentOrder.qpayInvoiceId) {
-      return {
-        kind: 'existing',
-        publicCode: concurrentOrder.publicCode,
-        accessToken: input.idempotencyKey,
-      };
-    }
-    if (concurrentOrder.qpayInvoiceAttemptedAt) {
-      return {
-        kind: 'reconciliation-required',
-        publicCode: concurrentOrder.publicCode,
-      };
-    }
-    throw new Error('Concurrent checkout order is not ready for invoice creation');
+  if (!inserted) {
+    // A concurrent request with the same key won the insert.
+    const concurrent = await findByIdempotencyKey(idempotencyHash);
+    if (!concurrent) throw new Error('Checkout idempotency conflict without an order');
+    return resultForExisting(concurrent, input.idempotencyKey);
   }
 
-  const attemptedAt = new Date();
-  await db.transaction(async (transaction) => {
-    await transaction
-      .update(orders)
-      .set({ qpayInvoiceAttemptedAt: attemptedAt, updatedAt: attemptedAt })
-      .where(eq(orders.id, orderId));
-
-    await transaction.insert(orderEvents).values({
-      orderId,
-      type: 'QPAY_INVOICE_REQUESTED',
-      message: 'Invoice creation requested',
-      details: {
-        provider: env.QPAY_PROVIDER,
-        endpoint: env.QPAY_PROVIDER === 'qpay' ? '/v2/invoice' : 'mock',
-        amountMnt: packageRecord.priceMnt,
-      },
-    });
-  });
-
+  const description =
+    input.kind === 'ESIM'
+      ? `Holbo eSIM ${publicCode}`
+      : `Holbo цэнэглэлт ${publicCode}`;
   try {
-    const invoice = await createPaymentProvider().createInvoice({
+    const invoice = await getPaymentProvider().createInvoice({
       senderInvoiceNo: orderId.replaceAll('-', ''),
-      description: `Holbo order ${publicCode}`,
+      description,
       amountMnt: packageRecord.priceMnt,
-      callbackUrl: new URL(
-        `/api/qpay/callback?orderId=${encodeURIComponent(orderId)}`,
-        env.APP_URL,
-      ).toString(),
-      customerPhone: input.customerPhone,
-      orderCode: publicCode,
+      callbackUrl: buildQPayCallbackUrl(orderId),
+      receiverCode: input.customerPhone,
     });
 
     await db.transaction(async (transaction) => {
@@ -185,45 +171,30 @@ export async function createCheckoutOrder(input: {
           updatedAt: new Date(),
         })
         .where(eq(orders.id, orderId));
-
-      await transaction.insert(orderEvents).values({
-        orderId,
-        type: 'QPAY_INVOICE_CREATED',
-        message: 'Invoice created',
-        details: {
-          provider: env.QPAY_PROVIDER,
-          endpoint: env.QPAY_PROVIDER === 'qpay' ? '/v2/invoice' : 'mock',
-          invoiceId: invoice.invoiceId,
-          bankLinkCount: invoice.urls.length,
-          hasQrImage: Boolean(invoice.qrImage),
-        },
+      await logOrderEvent(transaction, orderId, 'QPAY_INVOICE_CREATED', 'QPay invoice created', {
+        provider: env.QPAY_PROVIDER,
+        endpoint: 'POST /v2/invoice',
+        invoiceId: invoice.invoiceId,
+        amountMnt: packageRecord.priceMnt,
+        bankLinkCount: invoice.urls.length,
       });
     });
 
-    return {
-      kind: 'created',
-      publicCode,
-      accessToken: input.idempotencyKey,
-    };
+    return { kind: 'created', publicCode, accessToken: input.idempotencyKey };
   } catch (error) {
     console.error('QPay invoice creation failed:', error);
     await db.transaction(async (transaction) => {
-      await transaction
-        .update(orders)
-        .set({
-          errorMessage: 'Invoice creation failed; manual reconciliation required',
-          updatedAt: new Date(),
-        })
-        .where(eq(orders.id, orderId));
-
-      await transaction.insert(orderEvents).values({
+      await logOrderEvent(transaction, orderId, 'QPAY_INVOICE_FAILED', 'QPay invoice creation failed', {
+        provider: env.QPAY_PROVIDER,
+        endpoint: 'POST /v2/invoice',
+        error: errorMessage(error),
+      });
+      // Close the order so the customer can simply try again with a new checkout.
+      await transitionOrder(transaction, {
         orderId,
-        type: 'QPAY_INVOICE_FAILED',
-        message: 'Invoice creation failed; automatic retry is disabled',
-        details: {
-          provider: env.QPAY_PROVIDER,
-          error: error instanceof Error ? error.message : 'Unknown error',
-        },
+        to: 'EXPIRED',
+        set: { errorMessage: 'Invoice creation failed' },
+        message: 'Invoice could not be created; order closed',
       });
     });
     return { kind: 'invoice-failed', publicCode };
