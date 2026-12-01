@@ -33,4 +33,10 @@ describe('catalog helpers', () => {
     expect(getCountryBySlug('south-korea')?.name).toBe('Өмнөд Солонгос');
     expect(getCountryBySlug('unknown')).toBeUndefined();
   });
+
+  it('does not badge a lone package as best value', () => {
+    expect(
+      findBestValuePackage([{ id: 'only', dataGb: 1, validityDays: 7, priceMnt: 10_000 }]),
+    ).toBeUndefined();
+  });
 });
