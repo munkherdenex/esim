@@ -1,188 +1,38 @@
 # Holbo
 
-Holbo is a Mongolian-first travel eSIM store. The current foundation includes the Next.js app, PostgreSQL/Drizzle schema,
-validated environment, pg-boss worker, eSIM Access package client, pricing
-logic, Mongolian-first customer catalog, and QPay checkout with a local mock
-payment flow. eSIM fulfillment is added in a later phase.
+Travel eSIM store for Mongolian travelers. Customers pick a country and package,
+pay in MNT with QPay, and get an eSIM QR code on the order page (and by email).
+They can later check remaining data and buy top-ups under "Миний eSIM".
 
-## Requirements
-
-- Node.js 22+
-- npm
-- Docker Compose (for the local PostgreSQL service)
+- **Stack:** Next.js 16 (App Router) · TypeScript (strict) · Tailwind v4 · PostgreSQL + Drizzle · pg-boss · Zod 4 · Resend · Vitest
+- **Processes:** `web` (Next.js) and `worker` (pg-boss jobs + cron). Both share the Postgres database; there is no Redis.
+- **Providers:** eSIM Access (wholesale eSIMs) and QPay Merchant v2 (payments). Each has a mock, so the whole flow runs locally without credentials.
 
 ## Local development
 
-1. Copy `.env.example` to `.env`.
-2. Start PostgreSQL:
-
-   ```sh
-   docker compose up -d postgres
-   ```
-
-3. Install dependencies and apply the schema:
-
-   ```sh
-   npm install
-   npm run db:migrate
-   ```
-
-4. Run the web app and worker in separate terminals:
-
-   ```sh
-   npm run dev
-   ```
-
-   ```sh
-   npm run worker
-   ```
-
-The app is available at `http://localhost:3000`. The worker starts pg-boss and registers the eSIM package sync, payment
-verification, and invoice expiry jobs.
-
-To run all three services in containers instead, ensure `.env` exists and run:
+Requirements: Node.js 22.9+, npm, and Docker (or any PostgreSQL 15+).
 
 ```sh
-docker compose up
-```
-
-Then apply migrations from the host with `npm run db:migrate`. The Compose
-services use the `postgres` hostname for their database connection; local
-commands use `localhost` as configured in `.env.example`.
-
-## Database
-
-Drizzle schema definitions live in `src/db/schema.ts`. Create a migration after
-schema changes with:
-
-```sh
-npm run db:generate
-```
-
-Apply committed migrations with:
-
-```sh
+cp .env.example .env
+docker compose up -d postgres
+npm install
 npm run db:migrate
+npm run packages:sync          # imports mock packages (inactive by default)
 ```
 
-## eSIM Access package sync
-
-The eSIM Access client uses the official
-[eSIM Access reseller API documentation](https://docs.esimaccess.com/). It
-signs each request with the documented `RT-Timestamp`, `RT-RequestID`,
-`RT-AccessCode`, and `RT-Signature` headers and validates provider responses
-with Zod. It supports package listing and profile fulfillment.
-
-The mock provider is selected by default. To use the live provider, set
-`ESIM_PROVIDER=esim-access` and supply both `ESIM_ACCESS_CODE` and
-`ESIM_ACCESS_SECRET` in `.env`. There is no provider sandbox according to the
-official documentation, so live API calls can use the prepaid balance.
-
-Package sync calculates MNT prices using the following settings, read from the
-`settings` table first and then from the corresponding environment variables:
-
-| Settings key | Environment variable |
-| --- | --- |
-| `usd_to_mnt` | `USD_TO_MNT_RATE` |
-| `default_markup_percent` | `DEFAULT_MARKUP_PERCENT` |
-| `rounding_step_mnt` | `ROUNDING_STEP_MNT` |
-
-These values must be configured before running a sync; no exchange rate or
-markup is assumed by the app. Run a sync manually with:
+Run the two processes in separate terminals:
 
 ```sh
-npm run packages:sync
+npm run dev       # http://localhost:3000
+npm run worker
 ```
 
-The worker also schedules a daily sync at 03:00 UTC. Imported packages stay
-inactive until curated. Syncs preserve the active flag, manually assigned
-Mongolian country name, and any admin price override; the China social-app flag
-also remains opt-in.
+Then:
 
-The customer catalog is available at `/` with country pages at `/china` and
-`/south-korea`. Country pages include Mongolian metadata, and the app exposes a
-sitemap and Open Graph image. The catalog displays only active packages from
-PostgreSQL. To preview synced packages before the admin panel is available,
-activate curated packages manually in the database, for example:
-
-```sql
-UPDATE packages SET is_active = true WHERE country_code IN ('CN', 'KR');
-```
-
-For China packages, set `supports_china_social_apps` to `true` only for plans
-confirmed to support those services. The catalog then shows that capability
-only on the matching package card. If no package is active for a destination,
-its page shows an availability message instead of fabricated prices.
-
-## QPay checkout
-
-Checkout is available from each active package card. The local mock provider is
-enabled by default; complete a mock payment on the payment page to exercise
-invoice creation, callback job handling, and verified payment status without
-QPay credentials.
-
-To use QPay sandbox, set `QPAY_PROVIDER=qpay`, `QPAY_ENVIRONMENT=sandbox`,
-`QPAY_CLIENT_ID`, `QPAY_CLIENT_SECRET`, and `QPAY_INVOICE_PROFILE_JSON` in
-`.env`. Set `APP_URL` to a public HTTPS URL so QPay can reach the callback.
-The invoice profile must contain the merchant-specific values and payload data
-provided by QPay; do not copy placeholder values from examples.
-The integration uses the documented Merchant V2 token, invoice, and payment
-check endpoints. Callback notifications enqueue verification, and an order is
-marked paid only after the payment check confirms a transaction. QPay instructs
-merchants to verify via callback rather than continuously polling payment
-status. Configure the merchant's invoice expiry to match the store's 30-minute
-checkout window; do not assume a QPay default expiry duration. The public
-Merchant V2 docs currently show only an empty `/v2/payment/check` response and
-do not document a successful payment row. The client deliberately fails closed
-on non-empty rows instead of guessing their status fields, so real QPay payment
-verification must not be enabled for sales until that positive response schema
-is confirmed and implemented.
-
-## eSIM fulfillment and delivery
-
-After QPay verification moves an order to `PAID`, the worker places the
-eSIM Access order using the order's stable `providerTransactionId` as the
-documented `transactionId`. It queries allocated profiles by provider
-`orderNo`, retries asynchronous allocation with pg-boss backoff, and moves the
-order to `FAILED` after the configured retry limit. Orders and webhook-triggered
-reconciliation are also swept periodically so queue enqueue failures do not
-leave paid orders stranded.
-
-Set `ESIM_WEBHOOK_SECRET` to a random value with at least 32 characters. Set
-`APP_URL` to the public host, then register the callback using the signed,
-documented eSIM Access `/api/v1/open/webhook/save` API:
-
-```sh
-npm run esim:webhook:configure
-```
-
-The official eSIM Access docs identify `ORDER_STATUS` notifications but do not
-publish their payload schema in the API collection. The webhook therefore
-validates JSON and triggers a database reconciliation; it does not trust or
-interpret undocumented fields. eSIM Access has no sandbox, so local testing
-uses the mock provider and its visibly non-installable test profile.
-
-If you want delivery email, configure `RESEND_API_KEY`,
-`RESEND_FROM_EMAIL`, and `ORDER_TOKEN_ENCRYPTION_KEY` in `.env`. Generate the
-AES-256 key with:
-
-```sh
-node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
-```
-
-The order access token is stored encrypted for email-link creation; only its
-hash is used for order-page authorization. Email sends use a stable idempotency
-key, and failed sends are retried and reconciled. Without Resend configuration,
-orders still deliver through the protected order page; the omission is recorded
-in the order event log.
-
-For pricing logic and provider parsing tests:
-
-```sh
-npm test
-```
-
-## Validation
+1. Create an admin login. Run `npm run admin:hash-password`, and put `ADMIN_USERNAME` and the printed `ADMIN_PASSWORD_HASH` in `.env`.
+2. Open `/admin/packages` and activate some packages.
+3. Buy one from the storefront and press **"Mock төлбөр хийх"** on the payment page. Within ~15 s the order goes PAID → PROVISIONING → DELIVERED. The mock simulates the provider's asynchronous allocation, so you also exercise the retry path.
+4. Use **Миний eSIM** with the order code and phone to see usage and buy a top-up.
 
 ```sh
 npm run typecheck
@@ -190,9 +40,102 @@ npm test
 npm run build
 ```
 
-## Environment
+## How an order flows
 
-`src/lib/env.ts` validates required runtime configuration. Start from
-`.env.example`; eSIM Access and QPay credentials are optional when using their
-default mock providers. No live provider credentials are needed for development
-with mock payments.
+```
+checkout ──► PENDING_PAYMENT ──(QPay payment check confirms)──► PAID ──► PROVISIONING ──► DELIVERED
+                   │                                              │            │
+                   └─(30 min, final check, invoice cancelled)─► EXPIRED ──(late payment)──► PAID
+                                                                  └────────────┴──► FAILED ──► PROVISIONING (admin retry)
+                                                                                        └────► REFUNDED (admin, manual refund)
+```
+
+- **Only the payment check marks an order PAID.** QPay callbacks (signed URL, always answered `200 SUCCESS`), the customer's "Би төлсөн" button, the 2-minute sweep and the expiry job just enqueue `verify-qpay-payment`, which calls `POST /v2/payment/check`. A PAID row must cover the price in MNT.
+- **Idempotency.** Every status change goes through `transitionOrder()`, a row-locked conditional `UPDATE` plus an audit event in the same transaction. `qpay_payment_id`, `provider_transaction_id` and the checkout idempotency key are unique. eSIM Access dedupes orders by our `transactionId`, and a per-order fulfillment lease stops two workers from calling the provider at once.
+- **Asynchronous allocation.** After ordering, the job re-checks with backoff (10 s → 5 min). The eSIM Access `ORDER_STATUS` webhook triggers an immediate check, and whichever comes first wins. After 30 minutes without a profile, or right away on a permanent provider error (insufficient balance, price changed, unknown package), the order becomes FAILED for an admin.
+- **Top-ups** are orders with `kind = TOPUP` and a `parent_order_id`; they reuse the same payment flow. eSIM Access does not document top-up idempotency, so if a top-up request's outcome is unknown the order fails safe: check the eSIM Access console before pressing retry.
+- **Secrets.** The LPA code and QR are shown only with the order's secret token and only once DELIVERED. Tokens are stored hashed, plus AES-GCM encrypted when email is enabled so the link can be rebuilt. Every external call is logged to `order_events` with secrets redacted.
+
+## Switching to real providers
+
+### QPay
+
+1. Try the sandbox first. In `.env` set `QPAY_PROVIDER=qpay`, `QPAY_ENVIRONMENT=sandbox`, `QPAY_CLIENT_ID=TEST_MERCHANT`, `QPAY_CLIENT_SECRET=123456` and `QPAY_INVOICE_CODE=TEST_INVOICE`.
+2. `APP_URL` must be a public HTTPS URL for callbacks. Without one, the sweep and the "Би төлсөн" button still detect payments.
+3. For production, use your merchant's credentials and invoice code with `QPAY_ENVIRONMENT=production`.
+
+> ⚠️ **Verify before selling.** QPay's public docs don't show a *paid* row from `/v2/payment/check`. The client expects `payment_id`, `payment_status` (`PAID`), `payment_amount` and optionally `payment_currency`. If QPay returns any other shape, the check throws and the order stays unpaid (fail closed); you'll see `QPAY_PAYMENT_CHECK_FAILED` in the admin event log. Make one real small payment and confirm it reaches DELIVERED. The parser is in `src/server/qpay/qpay-client.ts`.
+
+### eSIM Access
+
+1. Set `ESIM_PROVIDER=esim-access`, `ESIM_ACCESS_CODE` and `ESIM_ACCESS_SECRET`. There is no sandbox, so every order spends real balance; cancel unused test profiles to get it back.
+2. Run `npm run packages:sync` (the worker also syncs daily at 04:00 Ulaanbaatar time). Only single-country, fixed-volume plans for China and South Korea are imported, and they start inactive.
+3. Curate in `/admin/packages`: activate packages and set sort order and price overrides. For China, tick "Google/FB/IG" only for plans whose traffic exits outside mainland China; the `ipExport` column helps.
+4. Register the webhook once you're on HTTPS: set `ESIM_WEBHOOK_SECRET` (32+ chars), then run `npm run esim:webhook:configure`. eSIM Access sends a test event while saving.
+
+### Email
+
+Set `RESEND_API_KEY`, `RESEND_FROM_EMAIL` (on a verified domain) and `ORDER_TOKEN_ENCRYPTION_KEY`. Customers who leave an email then get the order link and QR when the order is delivered.
+
+## Admin (`/admin`)
+
+- **Dashboard:** revenue today and this month, order counts, failed orders and the eSIM Access balance (checked hourly, with a low-balance warning).
+- **Orders:** filter and search by code, phone or ICCID. Each order shows its full event log, with actions to retry, mark refunded and re-check payment.
+- **Packages:** sync, activate, set price overrides, set the China social-apps flag and set sort order.
+- **Settings:** USD→MNT rate, markup and rounding. Saving reprices every package without an override.
+
+Login is rate-limited and sessions are signed cookies scoped to `/admin`. Changing `ADMIN_PASSWORD_HASH` logs out all sessions.
+
+Pricing: `price = ceil(cost_usd × usd_to_mnt × (1 + markup%) / step) × step`, unless overridden.
+
+## Deploying to a VPS (Docker + Traefik)
+
+The same image runs `migrate` (one-off), `web` and `worker`. `docker-compose.prod.yml` assumes Traefik is already running on the host with an external network and a certificate resolver.
+
+1. On the server, clone the repo and create `.env.production` from `.env.example`:
+   - `NODE_ENV=production`, `APP_URL=https://your-domain`, `APP_SECRET` (`openssl rand -hex 32`)
+   - real QPay and eSIM Access credentials, `ESIM_WEBHOOK_SECRET`, the admin login, and optionally Resend and support contacts
+   - compose variables: `POSTGRES_PASSWORD`, `APP_DOMAIN=your-domain`, and if they differ from the defaults, `TRAEFIK_NETWORK` (default `traefik`), `TRAEFIK_CERT_RESOLVER` (`letsencrypt`) and `TRAEFIK_ENTRYPOINT` (`websecure`)
+   - `DATABASE_URL` is set by compose
+2. Start it:
+
+   ```sh
+   docker compose -f docker-compose.prod.yml --env-file .env.production up -d --build
+   docker compose -f docker-compose.prod.yml logs -f web worker
+   ```
+
+3. Do the first-time setup:
+
+   ```sh
+   docker compose -f docker-compose.prod.yml exec worker npm run packages:sync
+   docker compose -f docker-compose.prod.yml exec worker npm run esim:webhook:configure
+   ```
+
+   Then log in to `/admin`, set pricing and activate packages.
+4. To update: `git pull`, then run the same `up -d --build`. Migrations run automatically before web and worker start.
+5. Back up Postgres, for example nightly with `docker compose -f docker-compose.prod.yml exec -T postgres pg_dump -U holbo holbo | gzip > holbo-$(date +%F).sql.gz`.
+
+Notes:
+
+- Rate limiting reads the client IP as the last `X-Forwarded-For` entry, which is correct directly behind Traefik. If you add Cloudflare in front, configure Traefik's forwarded-headers trust accordingly.
+- If you run more than one `web` replica, set `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` to the same value on all of them.
+- `/api/health` checks the database and is used by Docker and Traefik.
+
+## Project layout
+
+```
+src/
+  app/(shop)/        storefront: home, country, checkout, payment, order, my-esim, guides
+  app/admin/         admin panel (login + (panel) pages + server actions)
+  app/api/           checkout, order status, QPay callback, eSIM webhook, my-esim, health
+  server/esim/       EsimProvider interface, eSIM Access client, mock, webhook handler
+  server/qpay/       PaymentProvider interface, QPay client, mock, payment decision
+  server/orders/     checkout, payment verification, fulfillment, state machine, audit
+  server/my-esim/    lookup sessions, usage, top-up options
+  server/jobs/       pg-boss queues, enqueue helpers, worker registrations
+  server/pricing/    price formula and settings
+  server/ebarimt/    EbarimtProvider interface (not implemented yet)
+  db/                Drizzle schema (migrations in /migrations)
+worker/index.ts      worker entry
+scripts/             migrate, admin password hashing
+```
