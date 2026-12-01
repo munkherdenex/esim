@@ -1,91 +1,58 @@
 import { z } from 'zod';
+import { normalizeMongolianPhone } from '@/lib/phone';
 import { createCheckoutOrder } from '@/server/orders/create-checkout-order';
-import { checkRateLimit } from '@/server/lib/rate-limit';
+import { checkoutResponse } from '@/server/orders/checkout-response';
+import { checkRateLimit, tooManyRequests } from '@/server/lib/rate-limit';
+import { getClientIp, readJsonBody } from '@/server/lib/request';
+import { ACCESS_TOKEN_PATTERN } from '@/server/orders/token';
 
 export const runtime = 'nodejs';
 
 const checkoutRequestSchema = z
   .object({
     packageId: z.string().uuid(),
-    customerPhone: z.string().trim().min(8).max(30),
-    customerEmail: z.union([z.literal(''), z.string().trim().email()]).optional(),
+    customerPhone: z.string().max(30),
+    customerEmail: z.union([z.literal(''), z.string().trim().email().max(254)]).optional(),
     compatibilityConfirmed: z.literal(true),
-    idempotencyKey: z.string().regex(/^[a-f0-9]{64}$/i),
+    refundPolicyAccepted: z.literal(true),
+    idempotencyKey: z.string().regex(ACCESS_TOKEN_PATTERN),
   })
   .strict();
 
 export async function POST(request: Request): Promise<Response> {
-  const forwardedFor = request.headers.get('x-forwarded-for');
-  const clientIp =
-    forwardedFor?.split(',').at(-1)?.trim() ||
-    request.headers.get('x-real-ip') ||
-    'unknown';
+  if (!(await checkRateLimit(`checkout:${getClientIp(request.headers)}`, 8, 60_000))) {
+    return tooManyRequests();
+  }
 
-  if (!(await checkRateLimit(`checkout:${clientIp}`, 5, 60_000))) {
+  const body = await readJsonBody(request);
+  const parsed = body.ok ? checkoutRequestSchema.safeParse(body.body) : undefined;
+  if (!parsed?.success) {
     return Response.json(
-      { error: 'Хэт олон хүсэлт илгээлээ. Түр хүлээгээд дахин оролдоно уу.' },
-      { status: 429 },
+      { error: 'Мэдээллээ шалгаад дахин оролдоно уу.', retryable: false },
+      { status: 400 },
     );
   }
-
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return Response.json({ error: 'Хүсэлтийн мэдээлэл буруу байна.' }, { status: 400 });
-  }
-
-  const parsed = checkoutRequestSchema.safeParse(body);
-  if (!parsed.success) {
+  const customerPhone = normalizeMongolianPhone(parsed.data.customerPhone);
+  if (!customerPhone) {
     return Response.json(
-      { error: 'Утасны дугаар, багц болон төхөөрөмжийн баталгаажуулалтаа шалгана уу.' },
+      { error: 'Утасны дугаараа 8 оронтойгоор зөв оруулна уу.', field: 'customerPhone', retryable: false },
       { status: 400 },
     );
   }
 
   try {
     const result = await createCheckoutOrder({
+      kind: 'ESIM',
       packageId: parsed.data.packageId,
-      customerPhone: parsed.data.customerPhone,
+      customerPhone,
       customerEmail: parsed.data.customerEmail || undefined,
       idempotencyKey: parsed.data.idempotencyKey,
     });
-
-    if (result.kind === 'unavailable') {
-      return Response.json(
-        { error: 'Энэ багц одоогоор худалдаанд байхгүй байна.' },
-        { status: 404 },
-      );
-    }
-    if (result.kind === 'reconciliation-required') {
-      return Response.json(
-        {
-          error:
-            'Нэхэмжлэлийн хариу тодорхойгүй байна. Дахин төлбөр үүсгэхгүйн тулд дэмжлэгтэй холбогдоно уу.',
-        },
-        { status: 409 },
-      );
-    }
-    if (result.kind === 'invoice-failed') {
-      return Response.json(
-        { error: 'Төлбөрийн нэхэмжлэл үүссэнгүй. Дэмжлэгтэй холбогдоно уу.' },
-        { status: 502 },
-      );
-    }
-
-    const paymentUrl = new URL(
-      `/payment/${encodeURIComponent(result.publicCode)}`,
-      new URL(request.url).origin,
-    );
-    paymentUrl.searchParams.set('t', result.accessToken);
-
-    return Response.json({
-      paymentUrl: `${paymentUrl.pathname}${paymentUrl.search}`,
-    });
+    return checkoutResponse(result);
   } catch (error) {
     console.error('Checkout request failed:', error);
     return Response.json(
-      { error: 'Захиалга үүсгэхэд алдаа гарлаа. Дахин оролдоно уу.' },
+      { error: 'Захиалга үүсгэхэд алдаа гарлаа. Дахин оролдоно уу.', retryable: true },
       { status: 500 },
     );
   }
