@@ -2,6 +2,8 @@ export interface Country {
   slug: string;
   code: 'CN' | 'KR';
   name: string;
+  /** "Хятад руу" style phrase for sentences. */
+  nameTo: string;
   englishName: string;
   tagline: string;
   description: string;
@@ -14,6 +16,7 @@ export const countries: Country[] = [
     slug: 'china',
     code: 'CN',
     name: 'Хятад',
+    nameTo: 'Хятад руу',
     englishName: 'China',
     tagline: 'Хилийн цаана ч холбоотой',
     description: 'БНХАУ-д аялахдаа датагаа урьдчилан бэлдээрэй.',
@@ -24,6 +27,7 @@ export const countries: Country[] = [
     slug: 'south-korea',
     code: 'KR',
     name: 'Өмнөд Солонгос',
+    nameTo: 'Өмнөд Солонгос руу',
     englishName: 'South Korea',
     tagline: 'Солонгосын аялалд бэлэн',
     description: 'Хот дотор ч, аяллын замдаа ч интернеттэй байгаарай.',
@@ -40,10 +44,23 @@ export function getCountryByCode(code: string): Country | undefined {
   return countries.find((country) => country.code === code);
 }
 
+const mntFormatter = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
+
+/** ₮35,000 */
 export function formatPriceMnt(priceMnt: number): string {
-  return `₮${new Intl.NumberFormat('en-US', {
-    maximumFractionDigits: 0,
-  }).format(priceMnt)}`;
+  return `₮${mntFormatter.format(priceMnt)}`;
+}
+
+/** 1 GB, 0.5 GB, 500 MB for sub-gigabyte plans. */
+export function formatDataGb(dataGb: number): string {
+  if (dataGb > 0 && dataGb < 1) return `${Math.round(dataGb * 1024)} MB`;
+  return `${Number(dataGb.toFixed(2))} GB`;
+}
+
+export function formatBytes(bytes: number): string {
+  const gb = bytes / 1024 ** 3;
+  if (gb >= 1) return `${gb.toFixed(gb >= 10 ? 0 : 2)} GB`;
+  return `${Math.round(bytes / 1024 ** 2)} MB`;
 }
 
 export interface PackageValue {
@@ -53,9 +70,14 @@ export interface PackageValue {
   priceMnt: number;
 }
 
+/**
+ * The cheapest price per GB among packages; ties go to the longer validity.
+ * Returns undefined when there is nothing meaningful to compare.
+ */
 export function findBestValuePackage<T extends PackageValue>(
   packageList: T[],
 ): string | undefined {
+  if (packageList.length < 2) return undefined;
   return packageList.reduce<T | undefined>((best, current) => {
     if (!best) return current;
     const currentPricePerGb = current.priceMnt / current.dataGb;
