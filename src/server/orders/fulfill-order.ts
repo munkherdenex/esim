@@ -1,308 +1,400 @@
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import { db } from '@/db';
-import { orderEvents, orders, packages } from '@/db/schema';
-import { createEsimProvider } from '@/server/esim';
-import { enqueueJob } from '@/server/jobs/queue';
-import { DELIVERY_EMAIL_JOB } from '@/server/jobs/names';
+import { orders, packages } from '@/db/schema';
 import { env } from '@/lib/env';
-import { assertOrderTransition } from './state-machine';
+import {
+  classifyProviderError,
+  getEsimProvider,
+  usdToProviderUnits,
+  type EsimProfile,
+} from '@/server/esim';
+import { enqueueDeliveryEmail, enqueueFulfillment } from '@/server/jobs/client';
+import { errorMessage, logOrderEvent, transitionOrder } from './events';
+import { AWAITING_FULFILLMENT } from './state-machine';
 
-export class EsimProfilePendingError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'EsimProfilePendingError';
-  }
+/** Give up and hand the order to an admin after this long without a profile. */
+export const FULFILLMENT_DEADLINE_MS = 30 * 60 * 1000;
+const LEASE_MS = 90 * 1000;
+/** Marker stored in provider_order_no while a top-up call is in flight. */
+const TOPUP_IN_FLIGHT = 'TOPUP:IN_FLIGHT';
+
+export type FulfillmentOutcome =
+  | 'delivered'
+  | 'pending'
+  | 'failed'
+  | 'skipped';
+
+type ClaimedOrder = NonNullable<Awaited<ReturnType<typeof claimOrder>>>;
+
+/** Exponential backoff between allocation checks: 10s, 20s, 40s … capped at 5 min. */
+export function nextCheckDelaySeconds(attempt: number): number {
+  return Math.min(10 * 2 ** Math.max(0, attempt - 1), 300);
 }
 
-export async function fulfillOrder(orderId: string): Promise<void> {
-  const [order] = await db
-    .select({
+async function claimOrder(orderId: string) {
+  const now = new Date();
+  const [claimed] = await db
+    .update(orders)
+    .set({
+      fulfillmentLeaseUntil: new Date(now.getTime() + LEASE_MS),
+      fulfillmentAttempts: sql`${orders.fulfillmentAttempts} + 1`,
+    })
+    .where(
+      and(
+        eq(orders.id, orderId),
+        inArray(orders.status, [...AWAITING_FULFILLMENT]),
+        or(isNull(orders.fulfillmentLeaseUntil), lt(orders.fulfillmentLeaseUntil, now)),
+      ),
+    )
+    .returning({
       id: orders.id,
+      kind: orders.kind,
       status: orders.status,
-      packageCode: packages.providerPackageCode,
+      parentOrderId: orders.parentOrderId,
+      packageId: orders.packageId,
       providerTransactionId: orders.providerTransactionId,
       providerOrderNo: orders.providerOrderNo,
       customerEmail: orders.customerEmail,
-    })
-    .from(orders)
-    .innerJoin(packages, eq(orders.packageId, packages.id))
-    .where(eq(orders.id, orderId))
-    .limit(1);
+      fulfillmentAttempts: orders.fulfillmentAttempts,
+      fulfillmentStartedAt: orders.fulfillmentStartedAt,
+      paidAt: orders.paidAt,
+    });
+  return claimed;
+}
 
-  if (!order || !['PAID', 'PROVISIONING'].includes(order.status)) return;
+async function releaseLease(orderId: string) {
+  await db
+    .update(orders)
+    .set({ fulfillmentLeaseUntil: null })
+    .where(eq(orders.id, orderId));
+}
 
-  if (env.NODE_ENV === 'production' && env.ESIM_PROVIDER === 'mock') {
+/**
+ * One fulfillment step for a paid order. Never throws for expected provider
+ * states: it returns `pending` and schedules its own follow-up, or `failed`
+ * after moving the order to FAILED for an admin. Unexpected errors propagate
+ * so pg-boss retries the job.
+ */
+export async function processFulfillment(orderId: string): Promise<FulfillmentOutcome> {
+  if (env.NODE_ENV === 'production' && env.ESIM_PROVIDER === 'mock' && !env.ALLOW_MOCK_PROVIDERS) {
     throw new Error('Mock eSIM fulfillment is disabled in production');
   }
 
-  if (order.status === 'PAID') {
-    assertOrderTransition(order.status, 'PROVISIONING');
-  }
+  const order = await claimOrder(orderId);
+  if (!order) return 'skipped';
 
-  const startedAt = new Date();
-  const started = await db.transaction(async (transaction) => {
-    const [transitioned] = await transaction
-      .update(orders)
-      .set({
-        status: 'PROVISIONING',
-        fulfillmentAttempts: sql`${orders.fulfillmentAttempts} + 1`,
-        updatedAt: startedAt,
-      })
-      .where(
-        and(
-          eq(orders.id, orderId),
-          eq(orders.status, 'PAID'),
-        ),
-      )
-      .returning({
-        id: orders.id,
-        fulfillmentAttempts: orders.fulfillmentAttempts,
-      });
-
-    if (transitioned) {
-      await transaction.insert(orderEvents).values({
-        orderId,
-        type: 'STATUS_CHANGED',
-        message: 'PAID → PROVISIONING',
-        details: { status: 'PROVISIONING' },
-      });
-    }
-
-    const [updated] = transitioned
-      ? [transitioned]
-      : await transaction
-          .update(orders)
-          .set({
-            fulfillmentAttempts: sql`${orders.fulfillmentAttempts} + 1`,
-            updatedAt: startedAt,
-          })
-          .where(
-            and(
-              eq(orders.id, orderId),
-              eq(orders.status, 'PROVISIONING'),
-            ),
-          )
-          .returning({
-            id: orders.id,
-            fulfillmentAttempts: orders.fulfillmentAttempts,
-          });
-
-    if (updated) {
-      await transaction.insert(orderEvents).values({
-        orderId,
-        type: 'ESIM_FULFILLMENT_ATTEMPT',
-        message: 'eSIM fulfillment attempt started',
-        details: { attempt: updated.fulfillmentAttempts },
-      });
-    }
-
-    return updated;
-  });
-  if (!started) return;
-
-  const provider = createEsimProvider();
-  let providerOrderNo = order.providerOrderNo;
-
-  if (!providerOrderNo) {
-    await db.insert(orderEvents).values({
-      orderId,
-      type: 'ESIM_ORDER_REQUESTED',
-      message: 'eSIM Access profile order requested',
-      details: {
-        endpoint: '/api/v1/open/esim/order',
-        transactionId: order.providerTransactionId,
-        packageCode: order.packageCode,
-      },
-    });
-
-    const providerOrder = await provider.orderProfile({
-      transactionId: order.providerTransactionId,
-      packageCode: order.packageCode,
-    });
-    const [savedOrder] = await db
-      .update(orders)
-      .set({ providerOrderNo: providerOrder.orderNo, updatedAt: new Date() })
-      .where(and(eq(orders.id, orderId), isNull(orders.providerOrderNo)))
-      .returning({ providerOrderNo: orders.providerOrderNo });
-
-    if (savedOrder?.providerOrderNo) {
-      providerOrderNo = savedOrder.providerOrderNo;
-      await db.insert(orderEvents).values({
-        orderId,
-        type: 'ESIM_ORDER_ACCEPTED',
-        message: 'eSIM Access accepted the profile order',
-        details: {
-          endpoint: '/api/v1/open/esim/order',
-          providerOrderNo,
-          transactionId: order.providerTransactionId,
-        },
-      });
-    } else {
-      const [currentOrder] = await db
-        .select({ providerOrderNo: orders.providerOrderNo })
-        .from(orders)
-        .where(eq(orders.id, orderId))
-        .limit(1);
-      if (!currentOrder?.providerOrderNo) {
-        throw new Error('Could not persist the eSIM Access order number');
-      }
-      if (currentOrder.providerOrderNo !== providerOrder.orderNo) {
-        throw new Error('eSIM Access returned inconsistent order numbers');
-      }
-      providerOrderNo = currentOrder.providerOrderNo;
-    }
-  }
-
-  if (!providerOrderNo) {
-    throw new Error('Provider order number is unavailable');
-  }
-
-  const profiles = await provider.queryProfiles(providerOrderNo);
-  const profileMatches = profiles.filter(
-    (profile) =>
-      profile.orderNo === providerOrderNo &&
-      (!profile.transactionId ||
-        profile.transactionId === order.providerTransactionId),
-  );
-  await db.insert(orderEvents).values({
-    orderId,
-    type: 'ESIM_PROFILES_QUERIED',
-    message: 'eSIM Access allocation status checked',
-    details: {
-      endpoint: '/api/v1/open/esim/query',
-      providerOrderNo,
-      profileCount: profiles.length,
-      matchingProfileCount: profileMatches.length,
-    },
-  });
-
-  if (profileMatches.length === 0) {
-    throw new EsimProfilePendingError(
-      'eSIM profile has not been allocated yet',
-    );
-  }
-  if (profileMatches.length !== 1) {
-    throw new Error(
-      `Expected one eSIM profile for transaction ${order.providerTransactionId}, found ${profileMatches.length}`,
-    );
-  }
-
-  const profile = profileMatches[0];
-  if (
-    !['RELEASED', 'ENABLED'].includes(profile.smdpStatus) ||
-    !profile.activationCode ||
-    !profile.qrCodeUrl
-  ) {
-    throw new EsimProfilePendingError(
-      'eSIM profile is not ready for customer delivery',
-    );
-  }
-
-  const deliveredAt = new Date();
-  const [deliveredOrder] = await db.transaction(async (transaction) => {
-    const [updated] = await transaction
-      .update(orders)
-      .set({
-        status: 'DELIVERED',
-        iccid: profile.iccid,
-        lpaActivationCode: profile.activationCode,
-        qrUrl: profile.qrCodeUrl,
-        deliveredAt,
-        errorMessage: null,
-        updatedAt: deliveredAt,
-      })
-      .where(and(eq(orders.id, orderId), eq(orders.status, 'PROVISIONING')))
-      .returning({ id: orders.id });
-
-    if (updated) {
-      assertOrderTransition('PROVISIONING', 'DELIVERED');
-      await transaction.insert(orderEvents).values({
-        orderId,
-        type: 'STATUS_CHANGED',
-        message: 'PROVISIONING → DELIVERED',
-        details: {
-          status: 'DELIVERED',
-          providerOrderNo,
-          esimTranNo: profile.esimTranNo,
-          hasActivationCode: true,
-          hasQrUrl: true,
-        },
-      });
-    }
-    return [updated];
-  });
-
-  if (deliveredOrder && order.customerEmail) {
-    if (env.RESEND_API_KEY && env.RESEND_FROM_EMAIL) {
-      const jobId = await enqueueJob(
-        DELIVERY_EMAIL_JOB,
-        { orderId },
-        {
-          retryLimit: 8,
-          retryDelay: 15,
-          retryBackoff: true,
-          singletonKey: orderId,
-          singletonMinutes: 15,
-        },
+  try {
+    if (order.status === 'PAID') {
+      await db.transaction((transaction) =>
+        transitionOrder(transaction, {
+          orderId,
+          to: 'PROVISIONING',
+          from: ['PAID'],
+          set: { fulfillmentStartedAt: order.fulfillmentStartedAt ?? order.paidAt ?? new Date() },
+        }),
       );
-      await db.insert(orderEvents).values({
-        orderId,
-        type: 'DELIVERY_EMAIL_ENQUEUED',
-        message: 'Delivery email job enqueued',
-        details: { jobId },
-      });
-    } else {
-      await db.insert(orderEvents).values({
-        orderId,
-        type: 'DELIVERY_EMAIL_SKIPPED',
-        message: 'Delivery email skipped because Resend is not configured',
+    }
+
+    const outcome =
+      order.kind === 'TOPUP' ? await fulfillTopUp(order) : await fulfillNewEsim(order);
+
+    if (outcome === 'pending') {
+      const startedAt = order.fulfillmentStartedAt ?? order.paidAt ?? new Date();
+      if (Date.now() - startedAt.getTime() > FULFILLMENT_DEADLINE_MS) {
+        await failFulfillment(
+          orderId,
+          'eSIM profile was not allocated within 30 minutes',
+        );
+        return 'failed';
+      }
+      await enqueueFulfillment(orderId, {
+        delaySeconds: nextCheckDelaySeconds(order.fulfillmentAttempts),
       });
     }
+    return outcome;
+  } finally {
+    await releaseLease(orderId);
   }
 }
 
-export async function failOrderFulfillment(
+async function getPackage(packageId: string) {
+  const [item] = await db
+    .select({
+      providerPackageCode: packages.providerPackageCode,
+      costUsd: packages.costUsd,
+    })
+    .from(packages)
+    .where(eq(packages.id, packageId))
+    .limit(1);
+  if (!item) throw new Error(`Package ${packageId} not found`);
+  return item;
+}
+
+async function handleProviderError(
   orderId: string,
+  step: string,
   error: unknown,
-): Promise<void> {
-  const failedAt = new Date();
-  const errorMessage =
-    error instanceof Error ? error.message : 'Unknown fulfillment error';
-
-  await db.transaction(async (transaction) => {
-    const [current] = await transaction
-      .select({ status: orders.status })
-      .from(orders)
-      .where(eq(orders.id, orderId))
-      .limit(1);
-    if (
-      !current ||
-      !['PAID', 'PROVISIONING'].includes(current.status)
-    ) {
-      return;
-    }
-    assertOrderTransition(current.status, 'FAILED');
-
-    const [failed] = await transaction
-      .update(orders)
-      .set({
-        status: 'FAILED',
-        errorMessage: errorMessage.slice(0, 1000),
-        updatedAt: failedAt,
-      })
-      .where(and(eq(orders.id, orderId), eq(orders.status, current.status)))
-      .returning({ id: orders.id });
-
-    if (failed) {
-      await transaction.insert(orderEvents).values({
-        orderId,
-        type: 'STATUS_CHANGED',
-        message: `${current.status} → FAILED`,
-        details: {
-          status: 'FAILED',
-          error: errorMessage.slice(0, 1000),
-        },
-      });
-    }
+): Promise<FulfillmentOutcome> {
+  const kind = classifyProviderError(error);
+  await logOrderEvent(db, orderId, 'ESIM_PROVIDER_ERROR', `eSIM Access ${step} failed (${kind})`, {
+    step,
+    kind,
+    error: errorMessage(error),
   });
+  if (kind === 'transient') return 'pending';
+  await failFulfillment(
+    orderId,
+    kind === 'ambiguous'
+      ? `${step} outcome unknown: ${errorMessage(error)}. Check the eSIM Access console before retrying.`
+      : `${step} rejected: ${errorMessage(error)}`,
+  );
+  return 'failed';
+}
+
+async function fulfillNewEsim(order: ClaimedOrder): Promise<FulfillmentOutcome> {
+  const provider = getEsimProvider();
+  let providerOrderNo = order.providerOrderNo;
+
+  if (!providerOrderNo) {
+    const item = await getPackage(order.packageId);
+    const expectedPriceUnits = usdToProviderUnits(item.costUsd);
+    await logOrderEvent(db, order.id, 'ESIM_ORDER_REQUESTED', 'eSIM Access profile order requested', {
+      endpoint: 'POST /api/v1/open/esim/order',
+      transactionId: order.providerTransactionId,
+      packageCode: item.providerPackageCode,
+      expectedPriceUnits,
+    });
+    try {
+      ({ orderNo: providerOrderNo } = await provider.orderProfile({
+        transactionId: order.providerTransactionId,
+        packageCode: item.providerPackageCode,
+        expectedPriceUnits,
+      }));
+    } catch (error) {
+      return handleProviderError(order.id, 'Profile order', error);
+    }
+
+    await db
+      .update(orders)
+      .set({ providerOrderNo, updatedAt: new Date() })
+      .where(and(eq(orders.id, order.id), isNull(orders.providerOrderNo)));
+    await logOrderEvent(db, order.id, 'ESIM_ORDER_ACCEPTED', 'eSIM Access accepted the profile order', {
+      providerOrderNo,
+      transactionId: order.providerTransactionId,
+    });
+    // Allocation takes ~30s; the webhook or the scheduled check picks it up.
+    return 'pending';
+  }
+
+  let result;
+  try {
+    result = await provider.queryProfiles({ orderNo: providerOrderNo });
+  } catch (error) {
+    return handleProviderError(order.id, 'Profile query', error);
+  }
+  if (result.status === 'allocating') return 'pending';
+
+  const matches = result.profiles.filter(
+    (profile) =>
+      profile.orderNo === providerOrderNo &&
+      (!profile.transactionId || profile.transactionId === order.providerTransactionId),
+  );
+  await logOrderEvent(db, order.id, 'ESIM_PROFILES_QUERIED', 'eSIM Access allocation checked', {
+    endpoint: 'POST /api/v1/open/esim/query',
+    providerOrderNo,
+    profileCount: result.profiles.length,
+    matchingProfileCount: matches.length,
+    smdpStatus: matches[0]?.smdpStatus,
+    esimStatus: matches[0]?.esimStatus,
+  });
+
+  if (matches.length > 1) {
+    await failFulfillment(order.id, `Expected one eSIM profile, found ${matches.length}`);
+    return 'failed';
+  }
+  const profile = matches[0];
+  if (!profile || !isDeliverable(profile)) return 'pending';
+
+  const delivered = await db.transaction((transaction) =>
+    transitionOrder(transaction, {
+      orderId: order.id,
+      to: 'DELIVERED',
+      set: {
+        esimTranNo: profile.esimTranNo,
+        iccid: profile.iccid,
+        lpaActivationCode: profile.activationCode,
+        qrUrl: profile.qrCodeUrl,
+        esimStatus: profile.esimStatus,
+        smdpStatus: profile.smdpStatus,
+        esimStatusUpdatedAt: new Date(),
+        deliveredAt: new Date(),
+        errorMessage: null,
+      },
+      details: { providerOrderNo, esimTranNo: profile.esimTranNo },
+    }),
+  );
+  if (delivered) await queueDeliveryEmail(order.id, order.customerEmail);
+  return 'delivered';
+}
+
+function isDeliverable(profile: EsimProfile): boolean {
+  return (
+    Boolean(profile.activationCode && profile.qrCodeUrl && profile.iccid) &&
+    !['CANCEL', 'REVOKED', 'REVOKE', 'SUSPENDED'].includes(profile.esimStatus)
+  );
+}
+
+async function fulfillTopUp(order: ClaimedOrder): Promise<FulfillmentOutcome> {
+  if (order.providerOrderNo === TOPUP_IN_FLIGHT) {
+    // A previous attempt died mid-request; we cannot know whether data was added.
+    await failFulfillment(
+      order.id,
+      'A previous top-up request was interrupted. Check the eSIM in the eSIM Access console before retrying.',
+    );
+    return 'failed';
+  }
+
+  const [parent] = order.parentOrderId
+    ? await db
+        .select({ esimTranNo: orders.esimTranNo, iccid: orders.iccid })
+        .from(orders)
+        .where(and(eq(orders.id, order.parentOrderId), eq(orders.status, 'DELIVERED')))
+        .limit(1)
+    : [];
+  if (!parent?.esimTranNo) {
+    await failFulfillment(order.id, 'Top-up target eSIM is missing or not delivered');
+    return 'failed';
+  }
+
+  const item = await getPackage(order.packageId);
+  const expectedPriceUnits = usdToProviderUnits(item.costUsd);
+  await db
+    .update(orders)
+    .set({ providerOrderNo: TOPUP_IN_FLIGHT })
+    .where(eq(orders.id, order.id));
+  await logOrderEvent(db, order.id, 'ESIM_TOPUP_REQUESTED', 'eSIM Access top-up requested', {
+    endpoint: 'POST /api/v1/open/esim/topup',
+    esimTranNo: parent.esimTranNo,
+    packageCode: item.providerPackageCode,
+    transactionId: order.providerTransactionId,
+    expectedPriceUnits,
+  });
+
+  let result;
+  try {
+    result = await getEsimProvider().topUp({
+      esimTranNo: parent.esimTranNo,
+      packageCode: item.providerPackageCode,
+      transactionId: order.providerTransactionId,
+      expectedPriceUnits,
+    });
+  } catch (error) {
+    if (classifyProviderError(error) === 'transient') {
+      // The provider answered with a retryable error, so nothing was applied.
+      await db.update(orders).set({ providerOrderNo: null }).where(eq(orders.id, order.id));
+    }
+    return handleProviderError(order.id, 'Top-up', error);
+  }
+
+  const delivered = await db.transaction((transaction) =>
+    transitionOrder(transaction, {
+      orderId: order.id,
+      to: 'DELIVERED',
+      set: {
+        providerOrderNo: `TOPUP:${order.providerTransactionId}`,
+        esimTranNo: parent.esimTranNo,
+        iccid: parent.iccid,
+        deliveredAt: new Date(),
+        errorMessage: null,
+      },
+      details: {
+        esimTranNo: parent.esimTranNo,
+        newExpiry: result.expiresAt,
+        newTotalVolumeBytes: result.totalVolumeBytes,
+      },
+    }),
+  );
+  if (delivered) await queueDeliveryEmail(order.id, order.customerEmail);
+  return 'delivered';
+}
+
+async function queueDeliveryEmail(orderId: string, customerEmail: string | null) {
+  if (!customerEmail) return;
+  if (!env.RESEND_API_KEY) {
+    await logOrderEvent(db, orderId, 'DELIVERY_EMAIL_SKIPPED', 'Delivery email skipped: Resend is not configured');
+    return;
+  }
+  try {
+    await enqueueDeliveryEmail(orderId);
+  } catch (error) {
+    // The reconcile sweep retries pending delivery emails.
+    console.error('Failed to enqueue delivery email:', error);
+  }
+}
+
+export async function failFulfillment(orderId: string, reason: string): Promise<void> {
+  console.error(`Order ${orderId} fulfillment failed: ${reason}`);
+  await db.transaction((transaction) =>
+    transitionOrder(transaction, {
+      orderId,
+      to: 'FAILED',
+      set: { errorMessage: reason.slice(0, 1000) },
+      details: { reason: reason.slice(0, 1000) },
+    }),
+  );
+}
+
+/**
+ * Safety net run every minute: re-enqueues paid orders whose follow-up job was
+ * lost (crash, failed enqueue) and fails orders stuck past the deadline.
+ */
+export async function reconcileFulfillments(): Promise<number> {
+  const now = Date.now();
+  const stuck = await db
+    .select({ id: orders.id })
+    .from(orders)
+    .where(
+      and(
+        inArray(orders.status, [...AWAITING_FULFILLMENT]),
+        lt(orders.updatedAt, new Date(now - 2 * 60_000)),
+        or(
+          isNull(orders.fulfillmentLeaseUntil),
+          lt(orders.fulfillmentLeaseUntil, new Date(now)),
+        ),
+      ),
+    )
+    .orderBy(asc(orders.updatedAt))
+    .limit(50);
+
+  for (const order of stuck) {
+    await enqueueFulfillment(order.id);
+  }
+  return stuck.length;
+}
+
+/** Admin action: move a FAILED order back into fulfillment. */
+export async function retryFailedOrder(orderId: string, actor: string): Promise<boolean> {
+  const restarted = await db.transaction(async (transaction) => {
+    const previous = await transitionOrder(transaction, {
+      orderId,
+      to: 'PROVISIONING',
+      from: ['FAILED'],
+      set: {
+        fulfillmentStartedAt: new Date(),
+        fulfillmentLeaseUntil: null,
+        errorMessage: null,
+      },
+      details: { actor },
+      message: 'FAILED → PROVISIONING (admin retry)',
+    });
+    if (!previous) return false;
+    // Clear the in-flight marker: the admin has confirmed the top-up was not applied.
+    await transaction
+      .update(orders)
+      .set({ providerOrderNo: null })
+      .where(and(eq(orders.id, orderId), eq(orders.providerOrderNo, TOPUP_IN_FLIGHT)));
+    return true;
+  });
+  if (restarted) await enqueueFulfillment(orderId);
+  return restarted;
 }
