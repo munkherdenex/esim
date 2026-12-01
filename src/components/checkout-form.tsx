@@ -1,17 +1,15 @@
 'use client';
 
+import Link from 'next/link';
 import { useRef, useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import { formatPriceMnt } from '@/lib/catalog';
+import { normalizeMongolianPhone } from '@/lib/phone';
+import { createIdempotencyKey, postCheckout } from './checkout-client';
 
 interface CheckoutFormProps {
   packageId: string;
   priceMnt: number;
-}
-
-function createIdempotencyKey(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(32));
-  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
 export function CheckoutForm({ packageId, priceMnt }: CheckoutFormProps) {
@@ -20,114 +18,132 @@ export function CheckoutForm({ packageId, priceMnt }: CheckoutFormProps) {
   const [customerPhone, setCustomerPhone] = useState('');
   const [customerEmail, setCustomerEmail] = useState('');
   const [compatibilityConfirmed, setCompatibilityConfirmed] = useState(false);
+  const [refundPolicyAccepted, setRefundPolicyAccepted] = useState(false);
+  const [phoneError, setPhoneError] = useState<string>();
   const [error, setError] = useState<string>();
   const [submitting, setSubmitting] = useState(false);
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (submitting) return;
+    if (!normalizeMongolianPhone(customerPhone)) {
+      setPhoneError('8 оронтой утасны дугаараа оруулна уу. Жишээ: 9911 2233');
+      return;
+    }
+    setPhoneError(undefined);
     setSubmitting(true);
     setError(undefined);
 
-    try {
-      const response = await fetch('/api/checkout', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          packageId,
-          customerPhone,
-          customerEmail,
-          compatibilityConfirmed,
-          idempotencyKey: (idempotencyKey.current ??= createIdempotencyKey()),
-        }),
-      });
-      const result: { paymentUrl?: string; error?: string } =
-        await response.json();
-      if (!response.ok || !result.paymentUrl) {
-        setError(result.error ?? 'Захиалга үүсгэж чадсангүй.');
-        return;
-      }
+    const result = await postCheckout('/api/checkout', {
+      packageId,
+      customerPhone,
+      customerEmail,
+      compatibilityConfirmed,
+      refundPolicyAccepted,
+      idempotencyKey: (idempotencyKey.current ??= createIdempotencyKey()),
+    });
+    if (result.ok) {
       router.push(result.paymentUrl);
-    } catch (requestError) {
-      console.error('Checkout submission failed:', requestError);
-      setError('Сүлжээний алдаа гарлаа. Дахин оролдоно уу.');
-    } finally {
-      setSubmitting(false);
+      return;
     }
+    // A definitive failure means the next attempt must be a new order.
+    if (!result.retryable) idempotencyKey.current = null;
+    setError(result.error);
+    setSubmitting(false);
   }
 
   return (
-    <form onSubmit={onSubmit} className="space-y-5">
+    <form onSubmit={onSubmit} className="space-y-5" noValidate>
       <label className="block">
-        <span className="mb-2 block text-sm font-semibold text-[#40564d]">
+        <span className="mb-2 block text-sm font-semibold text-ink-soft">
           Утасны дугаар <span className="text-[#bd583f]">*</span>
         </span>
         <input
           autoComplete="tel"
           inputMode="tel"
-          maxLength={30}
-          minLength={8}
+          maxLength={20}
           name="customerPhone"
           onChange={(event) => setCustomerPhone(event.target.value)}
-          placeholder="Жишээ: 9911 2233"
+          placeholder="9911 2233"
           required
           type="tel"
           value={customerPhone}
-          className="min-h-12 w-full rounded-xl border border-[#dce4db] bg-white px-4 text-base text-[#173b33] outline-none transition placeholder:text-[#a0aaa2] focus:border-[#6d9b7d] focus:ring-2 focus:ring-[#6d9b7d]/15"
+          aria-invalid={Boolean(phoneError)}
+          aria-describedby="phone-help"
+          className="input"
         />
+        <span id="phone-help" className={`mt-1.5 block text-xs ${phoneError ? 'text-danger-ink' : 'text-faint'}`}>
+          {phoneError ?? 'Захиалгаа дараа нь энэ дугаараар хайж олно.'}
+        </span>
       </label>
 
       <label className="block">
-        <span className="mb-2 block text-sm font-semibold text-[#40564d]">
-          И-мэйл <span className="font-normal text-[#8a968d]">(заавал биш)</span>
+        <span className="mb-2 block text-sm font-semibold text-ink-soft">
+          И-мэйл <span className="font-normal text-faint">(QR кодыг илгээх)</span>
         </span>
         <input
           autoComplete="email"
+          inputMode="email"
           maxLength={254}
           name="customerEmail"
           onChange={(event) => setCustomerEmail(event.target.value)}
           placeholder="name@example.com"
           type="email"
           value={customerEmail}
-          className="min-h-12 w-full rounded-xl border border-[#dce4db] bg-white px-4 text-base text-[#173b33] outline-none transition placeholder:text-[#a0aaa2] focus:border-[#6d9b7d] focus:ring-2 focus:ring-[#6d9b7d]/15"
+          className="input"
         />
       </label>
 
-      <label className="flex cursor-pointer items-start gap-3 rounded-2xl border border-[#e5ebe3] bg-[#fbfcf8] p-4">
+      <label className="flex cursor-pointer items-start gap-3 rounded-2xl border border-[#e5ebe3] bg-canvas p-4">
         <input
           checked={compatibilityConfirmed}
-          className="mt-0.5 size-5 shrink-0 accent-[#173b33]"
+          className="mt-0.5 size-5 shrink-0 accent-ink"
           onChange={(event) => setCompatibilityConfirmed(event.target.checked)}
           required
           type="checkbox"
         />
         <span className="text-sm leading-6 text-[#53665d]">
-          Миний утас eSIM дэмждэг болохыг шалгасан.
+          <strong className="text-ink">Миний утас eSIM дэмждэг</strong>
           <span className="mt-1 block text-xs leading-5 text-[#7c8980]">
-            iPhone XS болон түүнээс хойших (эх газрын Хятадын загвараас бусад),
-            мөн eSIM дэмждэг Samsung, Pixel загварууд.
+            *#06# залгахад EID дугаар гарч байвал дэмждэг.{' '}
+            <Link href="/compatibility" target="_blank" className="font-semibold text-ink underline">
+              Дэлгэрэнгүй шалгах
+            </Link>
           </span>
         </span>
       </label>
 
-      <p className="rounded-xl bg-[#fff8ed] px-4 py-3 text-xs leading-5 text-[#785e32]">
-        Буцаалтын нөхцөл: eSIM суулгасны дараа буцаан олголт хийх боломжгүй.
-      </p>
+      <label className="flex cursor-pointer items-start gap-3 rounded-2xl border border-[#f0e3cc] bg-warn p-4">
+        <input
+          checked={refundPolicyAccepted}
+          className="mt-0.5 size-5 shrink-0 accent-ink"
+          onChange={(event) => setRefundPolicyAccepted(event.target.checked)}
+          required
+          type="checkbox"
+        />
+        <span className="text-sm leading-6 text-warn-ink">
+          <strong>Буцаалтын нөхцөлийг зөвшөөрч байна</strong>
+          <span className="mt-1 block text-xs leading-5">
+            eSIM-ийг утсандаа суулгасны дараа буцаан олголт хийх боломжгүй.{' '}
+            <Link href="/terms" target="_blank" className="font-semibold underline">
+              Нөхцөл унших
+            </Link>
+          </span>
+        </span>
+      </label>
 
       {error && (
-        <p role="alert" className="rounded-xl bg-[#fff0ed] px-4 py-3 text-sm text-[#a54232]">
+        <p role="alert" className="rounded-xl bg-danger px-4 py-3 text-sm text-danger-ink">
           {error}
         </p>
       )}
 
       <button
-        className="flex min-h-12 w-full items-center justify-center rounded-full bg-[#173b33] px-5 text-sm font-bold text-white transition hover:bg-[#245748] disabled:cursor-not-allowed disabled:opacity-60"
-        disabled={!compatibilityConfirmed || submitting}
+        className="btn-primary w-full"
+        disabled={!compatibilityConfirmed || !refundPolicyAccepted || submitting}
         type="submit"
       >
-        {submitting
-          ? 'Нэхэмжлэл үүсгэж байна…'
-          : `${formatPriceMnt(priceMnt)} төлөх`}
+        {submitting ? 'Нэхэмжлэл үүсгэж байна…' : `${formatPriceMnt(priceMnt)} QPay-ээр төлөх`}
       </button>
     </form>
   );
