@@ -1,43 +1,59 @@
 'use client';
 
 import { useState } from 'react';
+import { appleInstallLink, parseLpa } from '@/lib/lpa';
 
-export function EsimActivationCode({ code }: { code: string }) {
+function CopyField({ label, value }: { label: string; value: string }) {
   const [copied, setCopied] = useState(false);
-  const [error, setError] = useState<string>();
-
-  async function copyCode() {
+  async function copy() {
     try {
-      await navigator.clipboard.writeText(code);
+      await navigator.clipboard.writeText(value);
       setCopied(true);
-      setError(undefined);
       window.setTimeout(() => setCopied(false), 2000);
-    } catch (copyError) {
-      console.error('Could not copy eSIM activation code:', copyError);
-      setError('Кодыг хуулж чадсангүй. Гараар сонгон хуулна уу.');
+    } catch {
+      setCopied(false);
     }
   }
-
   return (
-    <div className="rounded-2xl border border-[#e4eae1] bg-white p-4 sm:p-5">
-      <p className="text-xs font-bold uppercase tracking-[0.12em] text-[#829087]">
-        LPA ИДЭВХЖҮҮЛЭХ КОД
-      </p>
-      <p className="mt-3 break-all rounded-xl bg-[#f3f6f1] p-3 font-mono text-sm leading-6 text-[#173b33]">
-        {code}
-      </p>
-      <button
-        className="mt-3 min-h-10 rounded-full border border-[#6b8c77] px-4 text-sm font-bold text-[#326348] hover:bg-[#eef7f0]"
-        onClick={() => void copyCode()}
-        type="button"
-      >
-        {copied ? 'Хуулагдлаа' : 'Код хуулах'}
-      </button>
-      {error && (
-        <p role="alert" className="mt-2 text-xs text-[#a54232]">
-          {error}
-        </p>
-      )}
+    <div>
+      <p className="text-xs font-semibold text-faint">{label}</p>
+      <div className="mt-1 flex items-center gap-2">
+        <code className="min-w-0 flex-1 break-all rounded-xl bg-field px-3 py-2.5 font-mono text-[13px] leading-5">
+          {value}
+        </code>
+        <button
+          type="button"
+          onClick={() => void copy()}
+          className="shrink-0 rounded-full border border-sage px-3 py-2 text-xs font-bold text-mint-ink hover:bg-mint"
+        >
+          {copied ? 'Хуулсан' : 'Хуулах'}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** One-tap iPhone install plus copyable manual-entry values. */
+export function EsimActivationCode({ code }: { code: string }) {
+  const parsed = parseLpa(code);
+  return (
+    <div className="space-y-4">
+      <a href={appleInstallLink(code)} className="btn-primary w-full" rel="noreferrer">
+        iPhone дээр нэг товшилтоор суулгах
+      </a>
+      <p className="-mt-2 text-center text-xs text-faint">iOS 17.4 ба түүнээс шинэ хувилбарт ажиллана</p>
+      <details className="card p-4 sm:p-5">
+        <summary className="cursor-pointer text-sm font-bold">Кодыг гараар оруулах</summary>
+        <div className="mt-4 space-y-3">
+          {parsed && (
+            <>
+              <CopyField label="SM-DP+ хаяг (SM-DP+ Address)" value={parsed.smdpAddress} />
+              <CopyField label="Идэвхжүүлэх код (Activation Code)" value={parsed.matchingId} />
+            </>
+          )}
+          <CopyField label="Бүтэн LPA код (Android)" value={code} />
+        </div>
+      </details>
     </div>
   );
 }
