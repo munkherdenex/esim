@@ -1,0 +1,1 @@
+ALTER TABLE "packages" ADD COLUMN "validity_starts_on_install" boolean DEFAULT false NOT NULL;
