@@ -1,12 +1,55 @@
 @import 'tailwindcss';
 
+@theme {
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto,
+    Arial, sans-serif;
+
+  /* Holbo palette: deep pine on warm off-white, with a sunset accent. */
+  --color-ink: #173b33;
+  --color-ink-soft: #40564d;
+  --color-muted: #6b7a71;
+  --color-faint: #8b9a8f;
+  --color-line: #e4eae1;
+  --color-canvas: #fbfcf8;
+  --color-field: #f3f6f1;
+  --color-mint: #eef7f0;
+  --color-mint-ink: #326348;
+  --color-sage: #6b8c77;
+  --color-accent: #ef8b57;
+  --color-warn: #fff8ed;
+  --color-warn-ink: #785e32;
+  --color-danger: #fff0ed;
+  --color-danger-ink: #a54232;
+}
+
 :root {
   color-scheme: light;
 }
 
 body {
   margin: 0;
-  background: #f8fafc;
-  color: #0f172a;
-  font-family: Arial, Helvetica, sans-serif;
+  background: var(--color-canvas);
+  color: var(--color-ink);
+  -webkit-tap-highlight-color: transparent;
+}
+
+@layer components {
+  .btn-primary {
+    @apply inline-flex min-h-12 items-center justify-center gap-2 rounded-full bg-ink px-5 text-sm font-bold text-white transition hover:bg-[#245748] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink disabled:cursor-not-allowed disabled:opacity-60;
+  }
+  .btn-secondary {
+    @apply inline-flex min-h-11 items-center justify-center gap-2 rounded-full border border-sage px-5 text-sm font-bold text-mint-ink transition hover:bg-mint focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink disabled:cursor-not-allowed disabled:opacity-60;
+  }
+  .card {
+    @apply rounded-[24px] border border-line bg-white;
+  }
+  .eyebrow {
+    @apply text-xs font-bold tracking-[0.16em] text-sage uppercase;
+  }
+  .input {
+    @apply min-h-12 w-full rounded-xl border border-[#dce4db] bg-white px-4 text-base text-ink outline-none transition placeholder:text-[#a0aaa2] focus:border-sage focus:ring-2 focus:ring-sage/20;
+  }
+  .back-link {
+    @apply inline-flex items-center gap-2 text-sm font-semibold text-muted transition hover:text-ink;
+  }
 }
