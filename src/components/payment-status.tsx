@@ -1,92 +1,73 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
+import { useCallback, useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { formatPriceMnt } from '@/lib/catalog';
-import type { QPayInvoiceLink } from '@/server/qpay/types';
+import {
+  customerStatusCopy,
+  isOrderStatus,
+  SETTLED_STATUSES,
+  type OrderStatusValue,
+} from '@/lib/order-status';
 
-type OrderStatus =
-  | 'PENDING_PAYMENT'
-  | 'PAID'
-  | 'PROVISIONING'
-  | 'DELIVERED'
-  | 'FAILED'
-  | 'EXPIRED';
+interface InvoiceLink {
+  name: string;
+  description?: string;
+  logo?: string;
+  link: string;
+}
 
 interface PaymentStatusProps {
   publicCode: string;
   accessToken: string;
-  initialStatus: OrderStatus;
+  kind: 'ESIM' | 'TOPUP';
+  initialStatus: OrderStatusValue;
   priceMnt: number;
-  qrText: string | null;
+  expiresAt: string | null;
   qrImage: string | null;
   shortUrl: string | null;
-  urls: QPayInvoiceLink[];
+  urls: InvoiceLink[];
   isMock: boolean;
+  orderUrl: string;
+  restartUrl: string;
 }
 
-const finishedStatuses = new Set<OrderStatus>([
-  'DELIVERED',
-  'FAILED',
-  'EXPIRED',
-]);
-
-const statusCopy: Record<OrderStatus, { title: string; detail: string }> = {
-  PENDING_PAYMENT: {
-    title: 'Төлбөр хүлээж байна',
-    detail: 'Төлбөрөө хийсний дараа энэ хуудас автоматаар шинэчлэгдэнэ.',
-  },
-  PAID: {
-    title: 'Төлбөр амжилттай',
-    detail: 'Таны eSIM профайлыг бэлдэж байна. Энэ хуудсыг нээлттэй үлдээнэ үү.',
-  },
-  PROVISIONING: {
-    title: 'Таны eSIM бэлдэж байна',
-    detail: 'Бэлэн болмогц захиалгын мэдээлэл шинэчлэгдэнэ.',
-  },
-  DELIVERED: {
-    title: 'Таны eSIM бэлэн боллоо',
-    detail: 'QR код болон суулгах зааврыг захиалгын хуудсаас хараарай.',
-  },
-  FAILED: {
-    title: 'Захиалгыг шалгаж байна',
-    detail: 'Төлбөр баталгаажсан. Дэмжлэгийн баг захиалгыг шалгана.',
-  },
-  EXPIRED: {
-    title: 'Нэхэмжлэлийн хугацаа дууссан',
-    detail: 'Энэ нэхэмжлэлээр төлбөр хийх боломжгүй боллоо. Шинэ захиалга үүсгэнэ үү.',
-  },
-};
-
+/** Allows http(s) and bank-app custom schemes; blocks script-capable schemes. */
 function isSafePaymentLink(value: string): boolean {
   try {
     const url = new URL(value);
     if (url.protocol === 'https:' || url.protocol === 'http:') return true;
     return (
-      !['javascript:', 'data:', 'vbscript:', 'file:', 'blob:'].includes(
-        url.protocol,
-      ) && /^[a-z][a-z\d+.-]*:\/\/[^\s]+$/i.test(value)
+      !['javascript:', 'data:', 'vbscript:', 'file:', 'blob:'].includes(url.protocol) &&
+      /^[a-z][a-z\d+.-]*:\/\/\S+$/i.test(value)
     );
   } catch {
     return false;
   }
 }
 
-export function PaymentStatus({
-  publicCode,
-  accessToken,
-  initialStatus,
-  priceMnt,
-  qrText,
-  qrImage,
-  shortUrl,
-  urls,
-  isMock,
-}: PaymentStatusProps) {
-  const [status, setStatus] = useState(initialStatus);
+function useCountdown(expiresAt: string | null): string | undefined {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+  if (!expiresAt) return undefined;
+  const remaining = Math.max(0, new Date(expiresAt).getTime() - now);
+  const minutes = Math.floor(remaining / 60_000);
+  const seconds = Math.floor((remaining % 60_000) / 1000);
+  return `${minutes}:${seconds.toString().padStart(2, '0')}`;
+}
+
+export function PaymentStatus(props: PaymentStatusProps) {
+  const { publicCode, accessToken, kind } = props;
+  const router = useRouter();
+  const [status, setStatus] = useState(props.initialStatus);
   const [pollError, setPollError] = useState(false);
-  const [mockSubmitting, setMockSubmitting] = useState(false);
-  const [mockError, setMockError] = useState<string>();
+  const [checking, setChecking] = useState(false);
+  const [checkMessage, setCheckMessage] = useState<string>();
+  const countdown = useCountdown(status === 'PENDING_PAYMENT' ? props.expiresAt : null);
 
   const pollStatus = useCallback(async () => {
     try {
@@ -95,199 +76,184 @@ export function PaymentStatus({
         { cache: 'no-store' },
       );
       if (!response.ok) {
-        if (response.status !== 429) {
-          setPollError(true);
-        }
+        if (response.status !== 429) setPollError(true);
         return;
       }
-      const result: { status?: OrderStatus } = await response.json();
-      if (
-        result.status &&
-        [
-          'PENDING_PAYMENT',
-          'PAID',
-          'PROVISIONING',
-          'DELIVERED',
-          'FAILED',
-          'EXPIRED',
-        ].includes(result.status)
-      ) {
+      const result: { status?: unknown } = await response.json();
+      if (isOrderStatus(result.status)) {
         setStatus(result.status);
         setPollError(false);
       }
-    } catch (error) {
-      console.error('Order status polling failed:', error);
+    } catch {
       setPollError(true);
     }
   }, [accessToken, publicCode]);
 
   useEffect(() => {
-    if (finishedStatuses.has(status)) return;
-    const intervalId = window.setInterval(() => void pollStatus(), 5000);
-    return () => window.clearInterval(intervalId);
+    if (SETTLED_STATUSES.includes(status)) return;
+    const interval = status === 'PENDING_PAYMENT' ? 4000 : 2500;
+    const id = window.setInterval(() => void pollStatus(), interval);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void pollStatus();
+    };
+    // Customers come back from their bank app; refresh immediately.
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [pollStatus, status]);
 
-  async function confirmMockPayment() {
-    setMockSubmitting(true);
-    setMockError(undefined);
+  useEffect(() => {
+    if (status === 'DELIVERED') router.replace(props.orderUrl);
+  }, [status, router, props.orderUrl]);
+
+  async function requestCheck(endpoint: string, body: Record<string, string>) {
+    setChecking(true);
+    setCheckMessage(undefined);
     try {
-      const response = await fetch('/api/qpay/mock-pay', {
+      const response = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ publicCode, accessToken }),
+        body: JSON.stringify(body),
       });
       if (!response.ok) {
-        const result: { error?: string } = await response.json();
-        setMockError(result.error ?? 'Төлбөр шалгах хүсэлт амжилтгүй.');
+        const result: { error?: string } = await response.json().catch(() => ({}));
+        setCheckMessage(result.error ?? 'Шалгаж чадсангүй. Түр хүлээгээд дахин оролдоно уу.');
         return;
       }
-      await pollStatus();
-    } catch (error) {
-      console.error('Mock payment request failed:', error);
-      setMockError('Сүлжээний алдаа гарлаа. Дахин оролдоно уу.');
+      setCheckMessage('Төлбөрийг шалгаж байна…');
+      window.setTimeout(() => void pollStatus(), 1500);
+    } catch {
+      setCheckMessage('Сүлжээний алдаа гарлаа. Дахин оролдоно уу.');
     } finally {
-      setMockSubmitting(false);
+      setChecking(false);
     }
   }
 
-  const copyText = async () => {
-    if (!qrText) return;
-    try {
-      await navigator.clipboard.writeText(qrText);
-    } catch (error) {
-      console.error('Could not copy QPay invoice text:', error);
-    }
-  };
-
-  const qrImageSource = qrImage
-    ? qrImage.startsWith('data:')
-      ? qrImage
-      : `data:image/png;base64,${qrImage}`
+  const qrImageSource = props.qrImage
+    ? props.qrImage.startsWith('data:')
+      ? props.qrImage
+      : `data:image/png;base64,${props.qrImage}`
     : undefined;
-  const safeShortUrl = shortUrl && isSafePaymentLink(shortUrl) ? shortUrl : null;
-  const copy = statusCopy[status];
+  const safeShortUrl =
+    props.shortUrl && isSafePaymentLink(props.shortUrl) ? props.shortUrl : null;
+  const bankLinks = props.urls.filter((item) => isSafePaymentLink(item.link));
+  const copy = customerStatusCopy(status, kind);
+  const tone =
+    status === 'PENDING_PAYMENT'
+      ? 'bg-warn text-warn-ink'
+      : status === 'EXPIRED' || status === 'FAILED'
+        ? 'bg-danger text-danger-ink'
+        : 'bg-mint text-mint-ink';
 
   return (
     <div className="space-y-6">
-      <div className="rounded-2xl bg-[#f3f6f1] p-4">
-        <div className="flex items-start justify-between gap-4">
-          <div>
-            <p className="text-xs font-bold uppercase tracking-[0.12em] text-[#829087]">
-              ЗАХИАЛГЫН ДУГААР
-            </p>
-            <p className="mt-1 font-bold">{publicCode}</p>
-          </div>
-          <p className="text-lg font-bold">{formatPriceMnt(priceMnt)}</p>
+      <div className="flex items-start justify-between gap-4 rounded-2xl bg-field p-4">
+        <div>
+          <p className="eyebrow text-faint">ЗАХИАЛГЫН ДУГААР</p>
+          <p className="mt-1 font-mono font-bold">{publicCode}</p>
         </div>
+        <p className="text-lg font-bold">{formatPriceMnt(props.priceMnt)}</p>
       </div>
 
-      {status === 'DELIVERED' && (
-        <Link
-          className="flex min-h-12 items-center justify-center rounded-full bg-[#173b33] px-5 text-sm font-bold text-white transition hover:bg-[#245748]"
-          href={`/order/${encodeURIComponent(publicCode)}?t=${encodeURIComponent(accessToken)}`}
-        >
-          eSIM харах, суулгах заавар
-        </Link>
-      )}
-
-      <div
-        aria-live="polite"
-        className={`rounded-2xl px-4 py-4 ${
-          status === 'PENDING_PAYMENT'
-            ? 'bg-[#fff8ed] text-[#785e32]'
-            : status === 'EXPIRED'
-              ? 'bg-[#fff0ed] text-[#a54232]'
-              : 'bg-[#eef7f0] text-[#326348]'
-        }`}
-      >
-        <p className="font-bold">{copy.title}</p>
+      <div aria-live="polite" className={`rounded-2xl px-4 py-4 ${tone}`}>
+        <div className="flex items-center justify-between gap-3">
+          <p className="font-bold">{copy.title}</p>
+          {(status === 'PAID' || status === 'PROVISIONING') && (
+            <span aria-hidden="true" className="size-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
+          )}
+          {countdown && <span className="font-mono text-sm tabular-nums">{countdown}</span>}
+        </div>
         <p className="mt-1 text-sm leading-6">{copy.detail}</p>
         {pollError && (
-          <p className="mt-2 text-xs">
-            Төлөв шинэчлэхэд алдаа гарлаа. Хуудас нээлттэй байхад дахин шалгана.
-          </p>
+          <p className="mt-2 text-xs">Төлөв шинэчлэхэд алдаа гарлаа. Дахин оролдож байна…</p>
         )}
       </div>
 
+      {status === 'DELIVERED' && (
+        <Link className="btn-primary w-full" href={props.orderUrl}>
+          {kind === 'TOPUP' ? 'Дэлгэрэнгүй харах' : 'eSIM харах, суулгах'}
+        </Link>
+      )}
+      {(status === 'EXPIRED' || status === 'REFUNDED') && (
+        <Link className="btn-primary w-full" href={props.restartUrl}>
+          Шинээр захиалах
+        </Link>
+      )}
+
       {status === 'PENDING_PAYMENT' && (
-        <div className="space-y-4">
-          {qrImageSource && (
-            <div className="mx-auto grid size-56 place-items-center rounded-2xl border border-[#e5ebe3] bg-white p-3">
-              {/* QPay returns the QR image as base64 data. */}
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                alt="QPay төлбөрийн QR код"
-                className="size-full object-contain"
-                src={qrImageSource}
-              />
-            </div>
-          )}
-          {safeShortUrl && (
-            <a
-              className="flex min-h-12 items-center justify-center rounded-full bg-[#173b33] px-5 text-sm font-bold text-white transition hover:bg-[#245748]"
-              href={safeShortUrl}
-              rel="noreferrer"
-              target="_blank"
-            >
-              QPay-р төлөх
-            </a>
-          )}
-          {urls.length > 0 && (
+        <div className="space-y-5">
+          {bankLinks.length > 0 && (
             <div>
-              <p className="mb-2 text-sm font-semibold text-[#53665d]">
-                Банкны апп-аар төлөх
-              </p>
-              <div className="grid grid-cols-2 gap-2">
-                {urls.filter((item) => isSafePaymentLink(item.link)).map((item, index) => (
+              <p className="mb-2 text-sm font-semibold text-[#53665d]">Банкны аппаар төлөх</p>
+              <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
+                {bankLinks.map((item, index) => (
                   <a
                     key={`${item.name}-${index}`}
-                    className="flex min-h-11 items-center justify-center rounded-xl border border-[#dce4db] px-3 text-sm font-semibold text-[#40564d] hover:bg-[#f6f8f3]"
+                    className="flex min-h-20 flex-col items-center justify-center gap-1.5 rounded-xl border border-[#dce4db] p-2 text-center text-[11px] font-semibold leading-tight text-ink-soft hover:bg-[#f6f8f3]"
                     href={item.link}
                     rel="noreferrer"
-                    target="_blank"
                     title={item.description}
                   >
-                    {item.name}
+                    {item.logo?.startsWith('https://') && (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={item.logo} alt="" className="size-8 rounded-lg object-contain" loading="lazy" />
+                    )}
+                    <span className="line-clamp-2">{item.description || item.name}</span>
                   </a>
                 ))}
               </div>
             </div>
           )}
-          {qrText && (
-            <details className="rounded-xl border border-[#e5ebe3] px-4 py-3">
-              <summary className="cursor-pointer text-sm font-semibold text-[#53665d]">
-                QR уншуулах боломжгүй бол
-              </summary>
-              <p className="mt-3 break-all text-xs leading-5 text-[#718078]">
-                {qrText}
+
+          {qrImageSource && (
+            <div className="text-center">
+              <p className="mb-2 text-sm font-semibold text-[#53665d]">
+                Эсвэл өөр утаснаас QR уншуулах
               </p>
-              <button
-                className="mt-2 text-sm font-bold text-[#326348]"
-                onClick={() => void copyText()}
-                type="button"
-              >
-                QR мэдээлэл хуулах
-              </button>
-            </details>
+              <div className="mx-auto grid size-56 place-items-center rounded-2xl border border-[#e5ebe3] bg-white p-3">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img alt="QPay төлбөрийн QR код" className="size-full object-contain" src={qrImageSource} />
+              </div>
+            </div>
           )}
-          {isMock && (
-            <div className="border-t border-dashed border-[#dce4db] pt-4">
-              <p className="mb-3 text-xs text-[#829087]">
-                Хөгжүүлэлтийн горим: mock төлбөрийг баталгаажуулах
+
+          {safeShortUrl && (
+            <a className="btn-secondary w-full" href={safeShortUrl} rel="noreferrer" target="_blank">
+              QPay холбоосоор төлөх
+            </a>
+          )}
+
+          <div className="border-t border-[#edf0eb] pt-5">
+            <button
+              type="button"
+              className="btn-primary w-full"
+              disabled={checking}
+              onClick={() =>
+                void requestCheck(`/api/orders/${encodeURIComponent(publicCode)}/check-payment`, {
+                  accessToken,
+                })
+              }
+            >
+              {checking ? 'Шалгаж байна…' : 'Би төлсөн — шалгах'}
+            </button>
+            {checkMessage && <p className="mt-2 text-center text-sm text-muted">{checkMessage}</p>}
+          </div>
+
+          {props.isMock && (
+            <div className="rounded-2xl border border-dashed border-[#dce4db] p-4">
+              <p className="mb-3 text-xs text-faint">
+                Хөгжүүлэлтийн горим: QPay mock. Доорх товч бодит төлбөр хийхгүй.
               </p>
               <button
-                className="min-h-11 w-full rounded-full border border-[#6b8c77] px-5 text-sm font-bold text-[#326348] hover:bg-[#eef7f0] disabled:opacity-60"
-                disabled={mockSubmitting}
-                onClick={() => void confirmMockPayment()}
+                className="btn-secondary w-full"
+                disabled={checking}
+                onClick={() => void requestCheck('/api/qpay/mock-pay', { publicCode, accessToken })}
                 type="button"
               >
-                {mockSubmitting ? 'Шалгаж байна…' : 'Mock төлбөр баталгаажуулах'}
+                Mock төлбөр хийх
               </button>
-              {mockError && (
-                <p role="alert" className="mt-2 text-sm text-[#a54232]">
-                  {mockError}
-                </p>
-              )}
             </div>
           )}
         </div>
