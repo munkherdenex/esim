@@ -3,6 +3,7 @@ import { sql } from 'drizzle-orm';
 import { db } from '@/db';
 import { apiRateLimits } from '@/db/schema';
 
+/** Fixed-window limiter stored in Postgres so it holds across web replicas. */
 export async function checkRateLimit(
   key: string,
   limit: number,
@@ -26,4 +27,11 @@ export async function checkRateLimit(
     .returning({ requestCount: apiRateLimits.requestCount });
 
   return bucket.requestCount <= limit;
+}
+
+export function tooManyRequests(): Response {
+  return Response.json(
+    { error: 'Хэт олон хүсэлт илгээлээ. Түр хүлээгээд дахин оролдоно уу.' },
+    { status: 429, headers: { 'Retry-After': '60' } },
+  );
 }
