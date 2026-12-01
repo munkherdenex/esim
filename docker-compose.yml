@@ -1,3 +1,7 @@
+# Local development. Usually you only need Postgres:
+#   docker compose up -d postgres
+# then run `npm run dev` and `npm run worker` on the host.
+# `docker compose --profile app up` also runs web + worker in containers.
 services:
   postgres:
     image: postgres:17-alpine
@@ -16,14 +20,13 @@ services:
       retries: 10
 
   web:
+    profiles: [app]
     image: node:22-alpine
     working_dir: /app
-    command: sh -c "npm ci && npm run dev"
+    command: sh -c "npm ci && npm run db:migrate && npm run dev"
     env_file: .env
     environment:
       DATABASE_URL: postgres://holbo:holbo@postgres:5432/holbo
-      APP_URL: http://localhost:3000
-      PORT: 3000
     ports:
       - "3000:3000"
     volumes:
@@ -34,9 +37,11 @@ services:
         condition: service_healthy
 
   worker:
+    profiles: [app]
     image: node:22-alpine
     working_dir: /app
-    command: sh -c "npm ci && npm run worker"
+    # Waits for web to finish `npm ci` + migrations on first start.
+    command: sh -c "sleep 20 && npm run worker"
     env_file: .env
     environment:
       DATABASE_URL: postgres://holbo:holbo@postgres:5432/holbo

@@ -1,0 +1,78 @@
+# Production on a VPS behind an existing Traefik instance.
+#   docker compose -f docker-compose.prod.yml --env-file .env.production up -d --build
+# Requires: an external Docker network named by TRAEFIK_NETWORK (default "traefik")
+# that Traefik is attached to, and a certificate resolver named by
+# TRAEFIK_CERT_RESOLVER (default "letsencrypt").
+name: holbo
+
+x-app: &app
+  build: .
+  image: holbo:latest
+  env_file: .env.production
+  environment:
+    NODE_ENV: production
+    DATABASE_URL: postgres://holbo:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/holbo
+  restart: unless-stopped
+  networks: [internal]
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: holbo
+      POSTGRES_USER: holbo
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U holbo -d holbo"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks: [internal]
+
+  migrate:
+    <<: *app
+    command: ["npm", "run", "db:migrate"]
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  web:
+    <<: *app
+    command: ["npm", "run", "start"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    networks: [internal, traefik]
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=${TRAEFIK_NETWORK:-traefik}
+      - traefik.http.routers.holbo.rule=Host(`${APP_DOMAIN:?set APP_DOMAIN}`)
+      - traefik.http.routers.holbo.entrypoints=${TRAEFIK_ENTRYPOINT:-websecure}
+      - traefik.http.routers.holbo.tls=true
+      - traefik.http.routers.holbo.tls.certresolver=${TRAEFIK_CERT_RESOLVER:-letsencrypt}
+      - traefik.http.services.holbo.loadbalancer.server.port=3000
+      - traefik.http.services.holbo.loadbalancer.healthcheck.path=/api/health
+      - traefik.http.services.holbo.loadbalancer.healthcheck.interval=15s
+
+  worker:
+    <<: *app
+    command: ["npm", "run", "worker"]
+    healthcheck:
+      disable: true
+    stop_grace_period: 30s
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+volumes:
+  postgres_data:
+
+networks:
+  internal:
+  traefik:
+    name: ${TRAEFIK_NETWORK:-traefik}
+    external: true
