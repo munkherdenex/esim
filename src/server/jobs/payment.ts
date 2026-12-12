@@ -27,6 +27,7 @@ export async function registerPaymentJobs(boss: PgBoss): Promise<void> {
 
   await boss.work(EXPIRE_INVOICES_JOB, async () => {
     const now = new Date();
+    const expiredIds: string[] = [];
     await db.transaction(async (transaction) => {
       const expiredOrders = await transaction
         .update(orders)
@@ -44,6 +45,7 @@ export async function registerPaymentJobs(boss: PgBoss): Promise<void> {
 
       for (const order of expiredOrders) {
         assertOrderTransition('PENDING_PAYMENT', 'EXPIRED');
+        expiredIds.push(order.id);
         await transaction.insert(orderEvents).values({
           orderId: order.id,
           type: 'STATUS_CHANGED',
@@ -52,6 +54,16 @@ export async function registerPaymentJobs(boss: PgBoss): Promise<void> {
         });
       }
     });
+
+    // One final payment check per expired order, in case the customer paid at
+    // the last moment and QPay's callback was delayed or lost.
+    for (const orderId of expiredIds) {
+      await boss.send(
+        VERIFY_PAYMENT_JOB,
+        { orderId },
+        { retryLimit: 5, retryDelay: 30, retryBackoff: true },
+      );
+    }
   });
 
   await boss.schedule(EXPIRE_INVOICES_JOB, '* * * * *');

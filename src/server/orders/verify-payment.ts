@@ -1,4 +1,4 @@
-import { and, eq, gt, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { db } from '@/db';
 import { orderEvents, orders } from '@/db/schema';
 import { createPaymentProvider } from '@/server/qpay';
@@ -13,26 +13,24 @@ export async function verifyOrderPayment(orderId: string): Promise<void> {
       id: orders.id,
       status: orders.status,
       qpayInvoiceId: orders.qpayInvoiceId,
-      expiresAt: orders.expiresAt,
       priceMnt: orders.priceMnt,
     })
     .from(orders)
     .where(eq(orders.id, orderId))
     .limit(1);
 
-  if (!order || order.status !== 'PENDING_PAYMENT' || !order.qpayInvoiceId) {
+  // EXPIRED orders are still checked: if QPay confirms a payment that landed
+  // near the deadline (or its callback arrived late), the customer has paid
+  // and must receive their eSIM.
+  if (
+    !order ||
+    !['PENDING_PAYMENT', 'EXPIRED'].includes(order.status) ||
+    !order.qpayInvoiceId
+  ) {
     return;
   }
-
+  const previousStatus = order.status as 'PENDING_PAYMENT' | 'EXPIRED';
   const checkedAt = new Date();
-  if (!order.expiresAt || order.expiresAt <= checkedAt) {
-    await db.insert(orderEvents).values({
-      orderId,
-      type: 'PAYMENT_VERIFICATION_SKIPPED',
-      message: 'Payment verification skipped because invoice expired',
-    });
-    return;
-  }
 
   let result: PaymentVerification;
   try {
@@ -63,7 +61,7 @@ export async function verifyOrderPayment(orderId: string): Promise<void> {
     });
 
     if (!result.paid) return false;
-    assertOrderTransition('PENDING_PAYMENT', 'PAID');
+    assertOrderTransition(previousStatus, 'PAID');
 
     const [updatedOrder] = await transaction
       .update(orders)
@@ -76,8 +74,7 @@ export async function verifyOrderPayment(orderId: string): Promise<void> {
       .where(
         and(
           eq(orders.id, orderId),
-          eq(orders.status, 'PENDING_PAYMENT'),
-          gt(orders.expiresAt, checkedAt),
+          inArray(orders.status, ['PENDING_PAYMENT', 'EXPIRED']),
           isNull(orders.qpayPaymentId),
         ),
       )
@@ -87,8 +84,11 @@ export async function verifyOrderPayment(orderId: string): Promise<void> {
       await transaction.insert(orderEvents).values({
         orderId,
         type: 'STATUS_CHANGED',
-        message: 'PENDING_PAYMENT → PAID',
-        details: { status: 'PAID' },
+        message: `${previousStatus} → PAID`,
+        details: {
+          status: 'PAID',
+          ...(previousStatus === 'EXPIRED' ? { latePayment: true } : {}),
+        },
       });
     }
     return Boolean(updatedOrder);

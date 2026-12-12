@@ -13,6 +13,7 @@ describe('order state machine', () => {
     ['PROVISIONING', 'DELIVERED'],
     ['PROVISIONING', 'FAILED'],
     ['FAILED', 'PROVISIONING'],
+    ['EXPIRED', 'PAID'],
   ] as const)('allows %s → %s', (from, to) => {
     expect(canTransitionOrder(from, to)).toBe(true);
     expect(() => assertOrderTransition(from, to)).not.toThrow();
@@ -22,7 +23,7 @@ describe('order state machine', () => {
     ['PENDING_PAYMENT', 'DELIVERED'],
     ['PAID', 'DELIVERED'],
     ['DELIVERED', 'FAILED'],
-    ['EXPIRED', 'PAID'],
+    ['EXPIRED', 'PROVISIONING'],
     ['FAILED', 'DELIVERED'],
   ] as const)('rejects %s → %s', (from, to) => {
     expect(canTransitionOrder(from, to)).toBe(false);

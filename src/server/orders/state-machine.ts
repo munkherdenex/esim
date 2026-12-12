@@ -8,7 +8,9 @@ const allowedTransitions: Record<OrderStatus, readonly OrderStatus[]> = {
   PROVISIONING: ['DELIVERED', 'FAILED'],
   DELIVERED: [],
   FAILED: ['PROVISIONING'],
-  EXPIRED: [],
+  // QPay confirmed payment after our checkout window closed (late callback).
+  // The customer's money was taken, so the order must still be fulfilled.
+  EXPIRED: ['PAID'],
 };
 
 export function canTransitionOrder(

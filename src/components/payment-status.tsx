@@ -25,11 +25,9 @@ interface PaymentStatusProps {
   isMock: boolean;
 }
 
-const finishedStatuses = new Set<OrderStatus>([
-  'DELIVERED',
-  'FAILED',
-  'EXPIRED',
-]);
+// EXPIRED is not final: a payment made at the last moment can still be
+// confirmed by QPay afterwards, so keep checking.
+const finishedStatuses = new Set<OrderStatus>(['DELIVERED', 'FAILED']);
 
 const statusCopy: Record<OrderStatus, { title: string; detail: string }> = {
   PENDING_PAYMENT: {
@@ -54,7 +52,8 @@ const statusCopy: Record<OrderStatus, { title: string; detail: string }> = {
   },
   EXPIRED: {
     title: 'Нэхэмжлэлийн хугацаа дууссан',
-    detail: 'Энэ нэхэмжлэлээр төлбөр хийх боломжгүй боллоо. Шинэ захиалга үүсгэнэ үү.',
+    detail:
+      'Энэ нэхэмжлэлээр төлбөр хийх боломжгүй боллоо. Хэрэв та төлбөрөө аль хэдийн хийсэн бол дахин бүү төлөөрэй — хэдэн минутын дотор энэ хуудас шинэчлэгдэнэ, эсвэл дэмжлэгтэй холбогдоно уу. Төлөөгүй бол шинэ захиалга үүсгэнэ үү.',
   },
 };
 

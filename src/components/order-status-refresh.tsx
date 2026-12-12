@@ -19,7 +19,7 @@ export function OrderStatusRefresh({
   const router = useRouter();
 
   useEffect(() => {
-    if (['DELIVERED', 'FAILED', 'EXPIRED'].includes(status)) return;
+    if (['DELIVERED', 'FAILED'].includes(status)) return;
     const intervalId = window.setInterval(() => router.refresh(), 5000);
     return () => window.clearInterval(intervalId);
   }, [router, status]);
