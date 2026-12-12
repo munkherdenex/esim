@@ -1,7 +1,9 @@
+import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { eq } from 'drizzle-orm';
 import { ShopHeader } from '@/components/shop-header';
+import { SiteFooter } from '@/components/site-footer';
 import { PaymentStatus } from '@/components/payment-status';
 import { db } from '@/db';
 import { orders, packages } from '@/db/schema';
@@ -9,6 +11,11 @@ import { env } from '@/lib/env';
 import { matchesAccessToken } from '@/server/orders/token';
 
 export const dynamic = 'force-dynamic';
+
+export const metadata: Metadata = {
+  title: 'Захиалгын төлбөр | Holbo',
+  robots: { index: false, follow: false },
+};
 
 export default async function PaymentPage({
   params,
@@ -82,6 +89,7 @@ export default async function PaymentPage({
           холбогдоно уу.
         </p>
       </section>
+      <SiteFooter />
     </main>
   );
 }

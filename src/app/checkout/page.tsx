@@ -1,11 +1,19 @@
+import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { CheckoutForm } from '@/components/checkout-form';
 import { ShopHeader } from '@/components/shop-header';
+import { SiteFooter } from '@/components/site-footer';
+import { CheckoutSteps } from '@/components/checkout-steps';
 import { formatPriceMnt } from '@/lib/catalog';
 import { getCheckoutPackage } from '@/server/packages/get-checkout-package';
 
 export const dynamic = 'force-dynamic';
+
+export const metadata: Metadata = {
+  title: 'Захиалга баталгаажуулах | Holbo',
+  robots: { index: false, follow: false },
+};
 
 export default async function CheckoutPage({
   searchParams,
@@ -28,6 +36,9 @@ export default async function CheckoutPage({
         >
           ← Багц руу буцах
         </Link>
+        <div className="mt-6">
+          <CheckoutSteps current={1} />
+        </div>
         <div className="mt-8 grid gap-8 lg:grid-cols-[1fr_0.9fr] lg:gap-12">
           <div>
             <p className="text-xs font-bold uppercase tracking-[0.16em] text-[#6b8c77]">
@@ -71,6 +82,7 @@ export default async function CheckoutPage({
           </div>
         </div>
       </section>
+      <SiteFooter />
     </main>
   );
 }

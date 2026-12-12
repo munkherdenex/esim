@@ -4,6 +4,8 @@ import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { formatPriceMnt } from '@/lib/catalog';
 import type { QPayInvoiceLink } from '@/server/qpay/types';
+import { CheckoutSteps } from './checkout-steps';
+import { SaveLinkCard } from './save-link-card';
 
 type OrderStatus =
   | 'PENDING_PAYMENT'
@@ -165,9 +167,17 @@ export function PaymentStatus({
     : undefined;
   const safeShortUrl = shortUrl && isSafePaymentLink(shortUrl) ? shortUrl : null;
   const copy = statusCopy[status];
+  const step =
+    status === 'DELIVERED'
+      ? 4
+      : status === 'PENDING_PAYMENT' || status === 'EXPIRED'
+        ? 2
+        : 3;
+  const working = status === 'PAID' || status === 'PROVISIONING';
 
   return (
     <div className="space-y-6">
+      <CheckoutSteps current={step} />
       <div className="rounded-2xl bg-[#f3f6f1] p-4">
         <div className="flex items-start justify-between gap-4">
           <div>
@@ -199,7 +209,16 @@ export function PaymentStatus({
               : 'bg-[#eef7f0] text-[#326348]'
         }`}
       >
-        <p className="font-bold">{copy.title}</p>
+        <p className="flex items-center gap-2 font-bold">
+          {working && (
+            <span
+              aria-hidden="true"
+              className="size-4 animate-spin rounded-full border-2 border-current border-t-transparent"
+            />
+          )}
+          {status === 'DELIVERED' && <span aria-hidden="true">✓</span>}
+          {copy.title}
+        </p>
         <p className="mt-1 text-sm leading-6">{copy.detail}</p>
         {pollError && (
           <p className="mt-2 text-xs">
@@ -291,6 +310,8 @@ export function PaymentStatus({
           )}
         </div>
       )}
+
+      {status !== 'DELIVERED' && <SaveLinkCard compact />}
     </div>
   );
 }
