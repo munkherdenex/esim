@@ -2,8 +2,30 @@
 
 import { useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
+import { defineMessages } from '@/i18n/config';
+import { useLocale } from '@/i18n/locale-provider';
+
+const messages = defineMessages({
+  mn: {
+    notFound: 'Захиалга олдсонгүй.',
+    networkError: 'Сүлжээний алдаа гарлаа. Дахин оролдоно уу.',
+    orderCode: 'Захиалгын дугаар',
+    phone: 'Захиалахдаа оруулсан утасны дугаар',
+    searching: 'Хайж байна…',
+    submit: 'Миний eSIM харах',
+  },
+  en: {
+    notFound: 'Order not found.',
+    networkError: 'Network error. Please try again.',
+    orderCode: 'Order number',
+    phone: 'Phone number used when ordering',
+    searching: 'Searching…',
+    submit: 'View my eSIM',
+  },
+});
 
 export function MyEsimLookupForm({ initialCode = '' }: { initialCode?: string }) {
+  const t = messages[useLocale()];
   const router = useRouter();
   const [code, setCode] = useState(initialCode);
   const [phone, setPhone] = useState('');
@@ -25,9 +47,9 @@ export function MyEsimLookupForm({ initialCode = '' }: { initialCode?: string })
         router.push(result.url);
         return;
       }
-      setError(result.error ?? 'Захиалга олдсонгүй.');
+      setError(result.error ?? t.notFound);
     } catch {
-      setError('Сүлжээний алдаа гарлаа. Дахин оролдоно уу.');
+      setError(t.networkError);
     }
     setSubmitting(false);
   }
@@ -35,7 +57,7 @@ export function MyEsimLookupForm({ initialCode = '' }: { initialCode?: string })
   return (
     <form onSubmit={onSubmit} className="space-y-4">
       <label className="block">
-        <span className="mb-2 block text-sm font-semibold text-ink-soft">Захиалгын дугаар</span>
+        <span className="mb-2 block text-sm font-semibold text-ink-soft">{t.orderCode}</span>
         <input
           className="input font-mono uppercase"
           value={code}
@@ -48,7 +70,7 @@ export function MyEsimLookupForm({ initialCode = '' }: { initialCode?: string })
         />
       </label>
       <label className="block">
-        <span className="mb-2 block text-sm font-semibold text-ink-soft">Захиалахдаа оруулсан утасны дугаар</span>
+        <span className="mb-2 block text-sm font-semibold text-ink-soft">{t.phone}</span>
         <input
           className="input"
           value={phone}
@@ -67,7 +89,7 @@ export function MyEsimLookupForm({ initialCode = '' }: { initialCode?: string })
         </p>
       )}
       <button type="submit" className="btn-primary w-full" disabled={submitting}>
-        {submitting ? 'Хайж байна…' : 'Миний eSIM харах'}
+        {submitting ? t.searching : t.submit}
       </button>
     </form>
   );

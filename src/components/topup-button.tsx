@@ -2,8 +2,21 @@
 
 import { useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
+import { defineMessages } from '@/i18n/config';
+import { useLocale } from '@/i18n/locale-provider';
 import { formatDataGb, formatPriceMnt } from '@/lib/catalog';
 import { createIdempotencyKey, postCheckout } from './checkout-client';
+
+const messages = defineMessages({
+  mn: {
+    days: (days: number) => `${days} хоног`,
+    topUp: 'Цэнэглэх',
+  },
+  en: {
+    days: (days: number) => `${days} ${days === 1 ? 'day' : 'days'}`,
+    topUp: 'Top up',
+  },
+});
 
 interface TopUpOption {
   id: string;
@@ -21,6 +34,8 @@ export function TopUpOptions({
   accessToken?: string;
   options: TopUpOption[];
 }) {
+  const locale = useLocale();
+  const t = messages[locale];
   const router = useRouter();
   const keys = useRef(new Map<string, string>());
   const [pendingId, setPendingId] = useState<string>();
@@ -37,6 +52,7 @@ export function TopUpOptions({
     const result = await postCheckout(
       `/api/my-esim/${encodeURIComponent(publicCode)}/topup`,
       { packageId, idempotencyKey: key, ...(accessToken ? { accessToken } : {}) },
+      locale,
     );
     if (result.ok) {
       router.push(result.paymentUrl);
@@ -54,7 +70,7 @@ export function TopUpOptions({
           <div key={option.id} className="card flex items-center justify-between gap-3 p-4">
             <div>
               <p className="text-lg font-bold">{formatDataGb(option.dataGb)}</p>
-              <p className="text-xs text-muted">{option.validityDays} хоног · {formatPriceMnt(option.priceMnt)}</p>
+              <p className="text-xs text-muted">{t.days(option.validityDays)} · {formatPriceMnt(option.priceMnt)}</p>
             </div>
             <button
               type="button"
@@ -62,7 +78,7 @@ export function TopUpOptions({
               disabled={pendingId !== undefined}
               onClick={() => void buy(option.id)}
             >
-              {pendingId === option.id ? '…' : 'Цэнэглэх'}
+              {pendingId === option.id ? '…' : t.topUp}
             </button>
           </div>
         ))}
