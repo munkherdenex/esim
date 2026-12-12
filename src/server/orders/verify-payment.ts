@@ -14,6 +14,7 @@ export async function verifyOrderPayment(orderId: string): Promise<void> {
       status: orders.status,
       qpayInvoiceId: orders.qpayInvoiceId,
       expiresAt: orders.expiresAt,
+      priceMnt: orders.priceMnt,
     })
     .from(orders)
     .where(eq(orders.id, orderId))
@@ -35,7 +36,10 @@ export async function verifyOrderPayment(orderId: string): Promise<void> {
 
   let result: PaymentVerification;
   try {
-    result = await createPaymentProvider().checkPayment(order.qpayInvoiceId);
+    result = await createPaymentProvider().checkPayment(
+      order.qpayInvoiceId,
+      order.priceMnt,
+    );
   } catch (error) {
     await db.insert(orderEvents).values({
       orderId,

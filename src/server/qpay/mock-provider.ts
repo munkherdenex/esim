@@ -21,7 +21,10 @@ export class MockPaymentProvider implements PaymentProvider {
     };
   }
 
-  async checkPayment(invoiceId: string): Promise<PaymentVerification> {
+  async checkPayment(
+    invoiceId: string,
+    _expectedAmountMnt: number,
+  ): Promise<PaymentVerification> {
     return {
       paid: await this.hasMockPayment(invoiceId),
       transactionCount: 0,

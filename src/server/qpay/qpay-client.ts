@@ -65,9 +65,19 @@ const invoiceResponseSchema = z.object({
     .default([]),
 });
 
+const paymentRowSchema = z
+  .object({
+    payment_id: z.union([z.string().min(1), z.number()]).transform(String),
+    payment_status: z.string(),
+    // QPay returns amounts as decimal strings (e.g. "100.00").
+    payment_amount: z.union([z.string(), z.number()]).transform(Number),
+    payment_currency: z.string().optional(),
+  })
+  .passthrough();
+
 const paymentCheckResponseSchema = z.object({
   count: z.number().int().nonnegative(),
-  rows: z.array(z.record(z.string(), z.unknown())),
+  rows: z.array(paymentRowSchema),
 });
 
 type RequestOptions = {
@@ -151,7 +161,10 @@ export class QPayClient implements PaymentProvider {
     };
   }
 
-  async checkPayment(invoiceId: string): Promise<PaymentVerification> {
+  async checkPayment(
+    invoiceId: string,
+    expectedAmountMnt: number,
+  ): Promise<PaymentVerification> {
     const result = await this.request({
       method: 'POST',
       path: '/v2/payment/check',
@@ -171,13 +184,38 @@ export class QPayClient implements PaymentProvider {
       );
     }
 
-    if (parsed.data.count === 0 && parsed.data.rows.length === 0) {
-      return { paid: false, transactionCount: 0 };
+    const paidRows = parsed.data.rows.filter(
+      (row) => row.payment_status === 'PAID',
+    );
+    if (paidRows.length === 0) {
+      return { paid: false, transactionCount: parsed.data.rows.length };
     }
 
-    throw new QPayApiError(
-      'QPay returned payment-check rows, but the official positive-payment response schema has not been confirmed; refusing to mark the order paid',
-    );
+    for (const row of paidRows) {
+      if (row.payment_currency && row.payment_currency !== 'MNT') {
+        throw new QPayApiError(
+          `QPay reported a payment in unexpected currency ${row.payment_currency}`,
+        );
+      }
+      if (!Number.isFinite(row.payment_amount)) {
+        throw new QPayApiError('QPay reported a payment with an invalid amount');
+      }
+    }
+
+    const paidAmount = paidRows.reduce((sum, row) => sum + row.payment_amount, 0);
+    if (paidAmount < expectedAmountMnt) {
+      // Invoices are created with allow_partial=false, so this should not happen.
+      // Fail loudly so the order is reviewed instead of silently fulfilled.
+      throw new QPayApiError(
+        `QPay reported ${paidAmount} MNT paid but the order requires ${expectedAmountMnt} MNT`,
+      );
+    }
+
+    return {
+      paid: true,
+      paymentId: paidRows[0].payment_id,
+      transactionCount: parsed.data.rows.length,
+    };
   }
 
   private async request({ method, path, body }: RequestOptions): Promise<unknown> {

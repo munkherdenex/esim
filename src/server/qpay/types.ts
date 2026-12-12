@@ -30,5 +30,9 @@ export interface PaymentVerification {
 
 export interface PaymentProvider {
   createInvoice(input: CreateInvoiceInput): Promise<CreatedInvoice>;
-  checkPayment(invoiceId: string): Promise<PaymentVerification>;
+  /** Confirms the invoice was fully paid in MNT for at least `expectedAmountMnt`. */
+  checkPayment(
+    invoiceId: string,
+    expectedAmountMnt: number,
+  ): Promise<PaymentVerification>;
 }

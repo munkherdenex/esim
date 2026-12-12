@@ -77,7 +77,7 @@ describe('QPayClient', () => {
       customerPhone: '99112233',
       orderCode: 'HB123',
     });
-    const verification = await client.checkPayment(invoice.invoiceId);
+    const verification = await client.checkPayment(invoice.invoiceId, 35_000);
 
     expect(invoice).toEqual({
       invoiceId: 'invoice-1',
@@ -140,12 +140,12 @@ describe('QPayClient', () => {
       customerPhone: '99112233',
       orderCode: 'HB123',
     });
-    await client.checkPayment('invoice-1');
+    await client.checkPayment('invoice-1', 35_000);
 
     expect(fetcher).toHaveBeenCalledTimes(3);
   });
 
-  it('fails closed when QPay returns payment rows without a confirmed row schema', async () => {
+  function clientReturning(paymentCheck: unknown) {
     const fetcher = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(
@@ -154,17 +154,65 @@ describe('QPayClient', () => {
           expires_in: Math.floor(Date.now() / 1000) + 3600,
         }),
       )
-      .mockResolvedValueOnce(
-        jsonResponse({ count: 1, rows: [{ payment_id: 'payment-1' }] }),
-      );
-    const client = new QPayClient(
+      .mockResolvedValueOnce(jsonResponse(paymentCheck));
+    return new QPayClient(
       { clientId: 'client', clientSecret: 'secret' },
       invoiceProfile,
       'sandbox',
       fetcher,
     );
+  }
 
-    await expect(client.checkPayment('invoice-1')).rejects.toThrowError(
+  const paidRow = {
+    payment_id: 'payment-1',
+    payment_status: 'PAID',
+    payment_amount: '35000.00',
+    payment_currency: 'MNT',
+    payment_type: 'P2P',
+  };
+
+  it('confirms a fully paid MNT invoice', async () => {
+    const client = clientReturning({ count: 1, paid_amount: 35000, rows: [paidRow] });
+    await expect(client.checkPayment('invoice-1', 35_000)).resolves.toEqual({
+      paid: true,
+      paymentId: 'payment-1',
+      transactionCount: 1,
+    });
+  });
+
+  it('does not treat non-PAID rows as payment', async () => {
+    const client = clientReturning({
+      count: 1,
+      rows: [{ ...paidRow, payment_status: 'NEW' }],
+    });
+    await expect(client.checkPayment('invoice-1', 35_000)).resolves.toMatchObject({
+      paid: false,
+    });
+  });
+
+  it('fails loudly when the paid amount is lower than the order price', async () => {
+    const client = clientReturning({
+      count: 1,
+      rows: [{ ...paidRow, payment_amount: '100.00' }],
+    });
+    await expect(client.checkPayment('invoice-1', 35_000)).rejects.toThrowError(
+      QPayApiError,
+    );
+  });
+
+  it('rejects payments in a currency other than MNT', async () => {
+    const client = clientReturning({
+      count: 1,
+      rows: [{ ...paidRow, payment_currency: 'USD' }],
+    });
+    await expect(client.checkPayment('invoice-1', 35_000)).rejects.toThrowError(
+      QPayApiError,
+    );
+  });
+
+  it('rejects rows that do not match the documented schema', async () => {
+    const client = clientReturning({ count: 1, rows: [{ payment_id: 'payment-1' }] });
+    await expect(client.checkPayment('invoice-1', 35_000)).rejects.toThrowError(
       QPayApiError,
     );
   });
