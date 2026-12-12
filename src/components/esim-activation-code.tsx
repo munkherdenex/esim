@@ -1,9 +1,39 @@
 'use client';
 
 import { useState, useSyncExternalStore } from 'react';
+import { defineMessages } from '@/i18n/config';
+import { useLocale } from '@/i18n/locale-provider';
 import { appleInstallLink, parseLpa } from '@/lib/lpa';
 
+const messages = defineMessages({
+  mn: {
+    copied: 'Хуулсан',
+    copy: 'Хуулах',
+    appleLink: 'iPhone дээр нэг товшилтоор суулгах',
+    appleLinkNote: 'iOS 17.4 ба түүнээс шинэ хувилбарт ажиллана',
+    desktopTitle: 'Компьютер дээр нээсэн байна.',
+    desktopDetail: 'eSIM суулгах утасныхаа камераар доорх QR кодыг уншуулаарай.',
+    manualEntry: 'Кодыг гараар оруулах',
+    smdpLabel: 'SM-DP+ хаяг (SM-DP+ Address)',
+    activationLabel: 'Идэвхжүүлэх код (Activation Code)',
+    lpaLabel: 'Бүтэн LPA код (Android)',
+  },
+  en: {
+    copied: 'Copied',
+    copy: 'Copy',
+    appleLink: 'Install on iPhone in one tap',
+    appleLinkNote: 'Works on iOS 17.4 and later',
+    desktopTitle: 'You opened this on a computer.',
+    desktopDetail: 'Scan the QR code below with the camera of the phone you want to install the eSIM on.',
+    manualEntry: 'Enter the code manually',
+    smdpLabel: 'SM-DP+ Address',
+    activationLabel: 'Activation Code',
+    lpaLabel: 'Full LPA code (Android)',
+  },
+});
+
 function CopyField({ label, value }: { label: string; value: string }) {
+  const t = messages[useLocale()];
   const [copied, setCopied] = useState(false);
   async function copy() {
     try {
@@ -24,9 +54,9 @@ function CopyField({ label, value }: { label: string; value: string }) {
         <button
           type="button"
           onClick={() => void copy()}
-          className="shrink-0 rounded-full border border-sage px-3 py-2 text-xs font-bold text-mint-ink hover:bg-mint"
+          className="min-h-10 shrink-0 rounded-full border border-sage px-3 py-2 text-xs font-bold text-mint-ink hover:bg-mint"
         >
-          {copied ? 'Хуулсан' : 'Хуулах'}
+          {copied ? t.copied : t.copy}
         </button>
       </div>
     </div>
@@ -53,6 +83,7 @@ const noSubscribe = () => () => {};
  * Server render (platform unknown) matches the iOS layout.
  */
 export function EsimActivationCode({ code }: { code: string }) {
+  const t = messages[useLocale()];
   const parsed = parseLpa(code);
   const platform = useSyncExternalStore<Platform | null>(noSubscribe, detectPlatform, () => null);
   const showAppleLink = platform === null || platform === 'ios';
@@ -61,29 +92,29 @@ export function EsimActivationCode({ code }: { code: string }) {
       {showAppleLink && (
         <>
           <a href={appleInstallLink(code)} className="btn-primary w-full" rel="noreferrer">
-            iPhone дээр нэг товшилтоор суулгах
+            {t.appleLink}
           </a>
           <p className="-mt-2 text-center text-xs text-faint">
-            iOS 17.4 ба түүнээс шинэ хувилбарт ажиллана
+            {t.appleLinkNote}
           </p>
         </>
       )}
       {platform === 'desktop' && (
         <p className="rounded-2xl bg-mint px-4 py-3 text-sm leading-6 text-mint-ink">
-          <strong>Компьютер дээр нээсэн байна.</strong> eSIM суулгах утасныхаа камераар доорх QR
-          кодыг уншуулаарай.
+          <strong>{t.desktopTitle}</strong> {t.desktopDetail}
         </p>
       )}
       <details className="card p-4 sm:p-5" open={platform === 'android' || undefined}>
-        <summary className="cursor-pointer text-sm font-bold">Кодыг гараар оруулах</summary>
+        {/* Negative margin keeps the card's spacing while the tap target grows to 44px; display stays list-item so the disclosure marker remains. */}
+        <summary className="-my-3 min-h-11 cursor-pointer py-3 text-sm font-bold">{t.manualEntry}</summary>
         <div className="mt-4 space-y-3">
           {parsed && (
             <>
-              <CopyField label="SM-DP+ хаяг (SM-DP+ Address)" value={parsed.smdpAddress} />
-              <CopyField label="Идэвхжүүлэх код (Activation Code)" value={parsed.matchingId} />
+              <CopyField label={t.smdpLabel} value={parsed.smdpAddress} />
+              <CopyField label={t.activationLabel} value={parsed.matchingId} />
             </>
           )}
-          <CopyField label="Бүтэн LPA код (Android)" value={code} />
+          <CopyField label={t.lpaLabel} value={code} />
         </div>
       </details>
     </div>
