@@ -176,6 +176,27 @@ key, and failed sends are retried and reconciled. Without Resend configuration,
 orders still deliver through the protected order page; the omission is recorded
 in the order event log.
 
+## Admin panel
+
+The admin panel lives at `/admin` (orders, failed-order retry, customer link
+recovery, internal notes, package activation, price overrides, pricing
+formula, manual provider sync). It returns 404 unless `ADMIN_USERNAME`,
+`ADMIN_PASSWORD_HASH`, and `ADMIN_SESSION_SECRET` are all set. Create a
+password hash with:
+
+```sh
+npm run admin:hash -- "a-long-random-password"
+```
+
+Changing the password hash signs out every existing admin session. Login is
+rate limited to 5 attempts per 15 minutes per IP.
+
+## Running tests on Windows
+
+If `npm test` reports "failed to find the current suite", the terminal's
+working directory uses a lowercase drive letter (`c:\` instead of `C:\`), which
+makes Vitest load two copies of itself. Run `cd C:\path\to\esim` first.
+
 For pricing logic and provider parsing tests:
 
 ```sh
