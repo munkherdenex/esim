@@ -3,9 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev --port ${PORT:-3000}",
+    "dev": "next dev",
     "build": "next build",
-    "start": "next start --port ${PORT:-3000}",
+    "start": "next start",
     "worker": "node --env-file-if-exists=.env --import tsx worker/index.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
