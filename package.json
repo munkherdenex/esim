@@ -8,7 +8,7 @@
     "start": "next start",
     "worker": "node --env-file-if-exists=.env --import tsx worker/index.ts",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
+    "test": "node scripts/vitest.mjs run",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "node --env-file-if-exists=.env --import tsx scripts/migrate.ts",
     "packages:sync": "node --env-file-if-exists=.env --import tsx src/server/jobs/run-package-sync.ts",
