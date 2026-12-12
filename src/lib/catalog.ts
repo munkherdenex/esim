@@ -1,3 +1,13 @@
+import type { Locale } from '@/i18n/config';
+
+export interface CountryCopy {
+  name: string;
+  /** Phrase for sentences: "Хятад руу" / "to China". */
+  nameTo: string;
+  tagline: string;
+  description: string;
+}
+
 export interface Country {
   slug: string;
   code: 'CN' | 'KR';
@@ -9,6 +19,8 @@ export interface Country {
   description: string;
   accent: string;
   panel: string;
+  /** English copy; the Mongolian copy is the top-level fields above. */
+  en: CountryCopy;
 }
 
 export const countries: Country[] = [
@@ -22,6 +34,12 @@ export const countries: Country[] = [
     description: 'БНХАУ-д аялахдаа датагаа урьдчилан бэлдээрэй.',
     accent: 'text-rose-700',
     panel: 'bg-[#fff1ed]',
+    en: {
+      name: 'China',
+      nameTo: 'to China',
+      tagline: 'Connected across the border',
+      description: 'Get your data ready before you travel to China.',
+    },
   },
   {
     slug: 'south-korea',
@@ -33,8 +51,25 @@ export const countries: Country[] = [
     description: 'Хот дотор ч, аяллын замдаа ч интернеттэй байгаарай.',
     accent: 'text-sky-800',
     panel: 'bg-[#edf6f5]',
+    en: {
+      name: 'South Korea',
+      nameTo: 'to South Korea',
+      tagline: 'Ready for your Korea trip',
+      description: 'Stay online in the city and on the road.',
+    },
   },
 ];
+
+/** Country name, tagline etc. in the visitor's language. */
+export function countryCopy(country: Country, locale: Locale): CountryCopy {
+  if (locale === 'en') return country.en;
+  return {
+    name: country.name,
+    nameTo: country.nameTo,
+    tagline: country.tagline,
+    description: country.description,
+  };
+}
 
 export function getCountryBySlug(slug: string): Country | undefined {
   return countries.find((country) => country.slug === slug);

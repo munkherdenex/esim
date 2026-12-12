@@ -1,3 +1,5 @@
+import type { Locale } from '@/i18n/config';
+
 export type OrderStatusValue =
   | 'PENDING_PAYMENT'
   | 'PAID'
@@ -31,10 +33,16 @@ export const SETTLED_STATUSES: readonly OrderStatusValue[] = [
 
 type Copy = { title: string; detail: string };
 
+/** Customer-facing status copy in the visitor's language (Mongolian by default). */
 export function customerStatusCopy(
   status: OrderStatusValue,
   kind: 'ESIM' | 'TOPUP',
+  locale: Locale = 'mn',
 ): Copy {
+  return locale === 'en' ? englishStatusCopy(status, kind) : mongolianStatusCopy(status, kind);
+}
+
+function mongolianStatusCopy(status: OrderStatusValue, kind: 'ESIM' | 'TOPUP'): Copy {
   const product = kind === 'TOPUP' ? 'цэнэглэлт' : 'eSIM';
   switch (status) {
     case 'PENDING_PAYMENT':
@@ -69,6 +77,45 @@ export function customerStatusCopy(
       return {
         title: 'Төлбөрийг буцаасан',
         detail: 'Энэ захиалгын төлбөрийг буцаан олгосон.',
+      };
+  }
+}
+
+function englishStatusCopy(status: OrderStatusValue, kind: 'ESIM' | 'TOPUP'): Copy {
+  const product = kind === 'TOPUP' ? 'top-up' : 'eSIM';
+  switch (status) {
+    case 'PENDING_PAYMENT':
+      return {
+        title: 'Waiting for payment',
+        detail: 'This page updates automatically once you have paid.',
+      };
+    case 'PAID':
+    case 'PROVISIONING':
+      return {
+        title: 'Payment confirmed',
+        detail:
+          kind === 'TOPUP'
+            ? 'Adding data to your eSIM. This takes a few seconds.'
+            : 'Preparing your eSIM. This usually takes less than a minute.',
+      };
+    case 'DELIVERED':
+      return kind === 'TOPUP'
+        ? { title: 'Top-up successful', detail: 'The extra data has been added to your eSIM.' }
+        : { title: 'Your eSIM is ready', detail: 'Your QR code and install instructions are below.' };
+    case 'FAILED':
+      return {
+        title: "We're checking your order",
+        detail: `Your payment went through, but the ${product} was not issued automatically. Our team will look into it and contact you — your money is safe.`,
+      };
+    case 'EXPIRED':
+      return {
+        title: 'Invoice expired',
+        detail: 'This invoice can no longer be paid. Please place a new order.',
+      };
+    case 'REFUNDED':
+      return {
+        title: 'Payment refunded',
+        detail: 'The payment for this order has been refunded.',
       };
   }
 }
