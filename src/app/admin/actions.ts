@@ -63,7 +63,7 @@ export async function loginAction(_previous: ActionState, formData: FormData): P
     15 * 60_000,
   );
   if (!ipAllowed || !userAllowed) {
-    return { error: 'Too many login attempts. Wait 15 minutes and try again.' };
+    return { error: 'Too many login attempts. Wait 15 minutes and try again.', username };
   }
 
   const usernameMatches = sameText(username, env.ADMIN_USERNAME);
@@ -74,7 +74,7 @@ export async function loginAction(_previous: ActionState, formData: FormData): P
   ).catch(() => false);
   if (!usernameMatches || !passwordMatches) {
     console.warn(`Failed admin login attempt from ${ip}`);
-    return { error: 'Invalid username or password.' };
+    return { error: 'Invalid username or password.', username };
   }
 
   (await cookies()).set(ADMIN_COOKIE, createAdminSessionToken(env.ADMIN_USERNAME), adminCookieOptions());
