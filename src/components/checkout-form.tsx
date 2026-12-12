@@ -5,7 +5,42 @@ import { useRef, useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import { formatPriceMnt } from '@/lib/catalog';
 import { normalizeMongolianPhone } from '@/lib/phone';
+import { defineMessages } from '@/i18n/config';
+import { useLocale } from '@/i18n/locale-provider';
 import { createIdempotencyKey, postCheckout } from './checkout-client';
+
+const messages = defineMessages({
+  mn: {
+    phoneInvalid: '8 оронтой утасны дугаараа оруулна уу. Жишээ: 9911 2233',
+    phoneLabel: 'Утасны дугаар',
+    phoneHelp: 'Захиалгаа дараа нь энэ дугаараар хайж олно.',
+    emailLabel: 'И-мэйл',
+    emailHint: '(QR кодыг илгээх)',
+    compatibilityTitle: 'Миний утас eSIM дэмждэг',
+    compatibilityHint: '*#06# залгахад EID дугаар гарч байвал дэмждэг.',
+    compatibilityLink: 'Дэлгэрэнгүй шалгах',
+    refundTitle: 'Буцаалтын нөхцөлийг зөвшөөрч байна',
+    refundHint: 'eSIM-ийг утсандаа суулгасны дараа буцаан олголт хийх боломжгүй.',
+    refundLink: 'Нөхцөл унших',
+    submitting: 'Нэхэмжлэл үүсгэж байна…',
+    pay: (price: string) => `${price} QPay-ээр төлөх`,
+  },
+  en: {
+    phoneInvalid: 'Enter your 8-digit phone number. Example: 9911 2233',
+    phoneLabel: 'Phone number',
+    phoneHelp: "You'll use this number to look up your order later.",
+    emailLabel: 'Email',
+    emailHint: '(we send the QR code here)',
+    compatibilityTitle: 'My phone supports eSIM',
+    compatibilityHint: 'If dialling *#06# shows an EID number, it does.',
+    compatibilityLink: 'Check in detail',
+    refundTitle: 'I accept the refund policy',
+    refundHint: 'Refunds are not possible once the eSIM is installed on your phone.',
+    refundLink: 'Read the terms',
+    submitting: 'Creating invoice…',
+    pay: (price: string) => `Pay ${price} with QPay`,
+  },
+});
 
 interface CheckoutFormProps {
   packageId: string;
@@ -13,6 +48,8 @@ interface CheckoutFormProps {
 }
 
 export function CheckoutForm({ packageId, priceMnt }: CheckoutFormProps) {
+  const locale = useLocale();
+  const t = messages[locale];
   const router = useRouter();
   const idempotencyKey = useRef<string | null>(null);
   const [customerPhone, setCustomerPhone] = useState('');
@@ -27,7 +64,7 @@ export function CheckoutForm({ packageId, priceMnt }: CheckoutFormProps) {
     event.preventDefault();
     if (submitting) return;
     if (!normalizeMongolianPhone(customerPhone)) {
-      setPhoneError('8 оронтой утасны дугаараа оруулна уу. Жишээ: 9911 2233');
+      setPhoneError(t.phoneInvalid);
       return;
     }
     setPhoneError(undefined);
@@ -41,7 +78,7 @@ export function CheckoutForm({ packageId, priceMnt }: CheckoutFormProps) {
       compatibilityConfirmed,
       refundPolicyAccepted,
       idempotencyKey: (idempotencyKey.current ??= createIdempotencyKey()),
-    });
+    }, locale);
     if (result.ok) {
       router.push(result.paymentUrl);
       return;
@@ -56,7 +93,7 @@ export function CheckoutForm({ packageId, priceMnt }: CheckoutFormProps) {
     <form onSubmit={onSubmit} className="space-y-5" noValidate>
       <label className="block">
         <span className="mb-2 block text-sm font-semibold text-ink-soft">
-          Утасны дугаар <span className="text-[#bd583f]">*</span>
+          {t.phoneLabel} <span className="text-[#bd583f]">*</span>
         </span>
         <input
           autoComplete="tel"
@@ -73,13 +110,13 @@ export function CheckoutForm({ packageId, priceMnt }: CheckoutFormProps) {
           className="input"
         />
         <span id="phone-help" className={`mt-1.5 block text-xs ${phoneError ? 'text-danger-ink' : 'text-faint'}`}>
-          {phoneError ?? 'Захиалгаа дараа нь энэ дугаараар хайж олно.'}
+          {phoneError ?? t.phoneHelp}
         </span>
       </label>
 
       <label className="block">
         <span className="mb-2 block text-sm font-semibold text-ink-soft">
-          И-мэйл <span className="font-normal text-faint">(QR кодыг илгээх)</span>
+          {t.emailLabel} <span className="font-normal text-faint">{t.emailHint}</span>
         </span>
         <input
           autoComplete="email"
@@ -103,11 +140,11 @@ export function CheckoutForm({ packageId, priceMnt }: CheckoutFormProps) {
           type="checkbox"
         />
         <span className="text-sm leading-6 text-[#53665d]">
-          <strong className="text-ink">Миний утас eSIM дэмждэг</strong>
+          <strong className="text-ink">{t.compatibilityTitle}</strong>
           <span className="mt-1 block text-xs leading-5 text-[#7c8980]">
-            *#06# залгахад EID дугаар гарч байвал дэмждэг.{' '}
+            {t.compatibilityHint}{' '}
             <Link href="/compatibility" target="_blank" className="font-semibold text-ink underline">
-              Дэлгэрэнгүй шалгах
+              {t.compatibilityLink}
             </Link>
           </span>
         </span>
@@ -122,11 +159,11 @@ export function CheckoutForm({ packageId, priceMnt }: CheckoutFormProps) {
           type="checkbox"
         />
         <span className="text-sm leading-6 text-warn-ink">
-          <strong>Буцаалтын нөхцөлийг зөвшөөрч байна</strong>
+          <strong>{t.refundTitle}</strong>
           <span className="mt-1 block text-xs leading-5">
-            eSIM-ийг утсандаа суулгасны дараа буцаан олголт хийх боломжгүй.{' '}
+            {t.refundHint}{' '}
             <Link href="/terms" target="_blank" className="font-semibold underline">
-              Нөхцөл унших
+              {t.refundLink}
             </Link>
           </span>
         </span>
@@ -143,7 +180,7 @@ export function CheckoutForm({ packageId, priceMnt }: CheckoutFormProps) {
         disabled={!compatibilityConfirmed || !refundPolicyAccepted || submitting}
         type="submit"
       >
-        {submitting ? 'Нэхэмжлэл үүсгэж байна…' : `${formatPriceMnt(priceMnt)} QPay-ээр төлөх`}
+        {submitting ? t.submitting : t.pay(formatPriceMnt(priceMnt))}
       </button>
     </form>
   );

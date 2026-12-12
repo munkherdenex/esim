@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { db } from '@/db';
 import { isMockPaymentAllowed } from '@/lib/env';
+import { defineMessages } from '@/i18n/config';
+import { getLocale } from '@/i18n/server';
 import { enqueueVerifyPayment } from '@/server/jobs/client';
 import { checkRateLimit, tooManyRequests } from '@/server/lib/rate-limit';
 import { getClientIp, readJsonBody } from '@/server/lib/request';
@@ -8,6 +10,17 @@ import { findOrderByAccessToken } from '@/server/orders/access';
 import { logOrderEvent } from '@/server/orders/events';
 
 export const runtime = 'nodejs';
+
+const messages = defineMessages({
+  mn: {
+    orderNotFound: 'Захиалга олдсонгүй.',
+    notPayable: 'Энэ захиалга төлбөр хүлээн авах боломжгүй байна.',
+  },
+  en: {
+    orderNotFound: 'Order not found.',
+    notPayable: 'This order can no longer accept a payment.',
+  },
+});
 
 const mockPaymentSchema = z.object({
   publicCode: z.string().max(40),
@@ -19,8 +32,10 @@ export async function POST(request: Request): Promise<Response> {
   if (!isMockPaymentAllowed) {
     return Response.json({ error: 'Mock payment is disabled.' }, { status: 404 });
   }
+  const locale = await getLocale();
+  const t = messages[locale];
   if (!(await checkRateLimit(`mock-payment:${getClientIp(request.headers)}`, 20, 60_000))) {
-    return tooManyRequests();
+    return tooManyRequests(locale);
   }
 
   const body = await readJsonBody(request, 1024);
@@ -28,10 +43,10 @@ export async function POST(request: Request): Promise<Response> {
   const order = parsed?.success
     ? await findOrderByAccessToken(parsed.data.publicCode, parsed.data.accessToken)
     : undefined;
-  if (!order) return Response.json({ error: 'Захиалга олдсонгүй.' }, { status: 404 });
+  if (!order) return Response.json({ error: t.orderNotFound }, { status: 404 });
   if (!order.qpayInvoiceId || !['PENDING_PAYMENT', 'EXPIRED'].includes(order.status)) {
     return Response.json(
-      { error: 'Энэ захиалга төлбөр хүлээн авах боломжгүй байна.' },
+      { error: t.notPayable },
       { status: 409 },
     );
   }

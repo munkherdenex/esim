@@ -2,6 +2,12 @@ import { createHash } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import { db } from '@/db';
 import { apiRateLimits } from '@/db/schema';
+import { defineMessages, type Locale } from '@/i18n/config';
+
+const messages = defineMessages({
+  mn: { tooManyRequests: 'Хэт олон хүсэлт илгээлээ. Түр хүлээгээд дахин оролдоно уу.' },
+  en: { tooManyRequests: 'Too many requests. Please wait a moment and try again.' },
+});
 
 /** Fixed-window limiter stored in Postgres so it holds across web replicas. */
 export async function checkRateLimit(
@@ -29,9 +35,9 @@ export async function checkRateLimit(
   return bucket.requestCount <= limit;
 }
 
-export function tooManyRequests(): Response {
+export function tooManyRequests(locale: Locale = 'mn'): Response {
   return Response.json(
-    { error: 'Хэт олон хүсэлт илгээлээ. Түр хүлээгээд дахин оролдоно уу.' },
+    { error: messages[locale].tooManyRequests },
     { status: 429, headers: { 'Retry-After': '60' } },
   );
 }

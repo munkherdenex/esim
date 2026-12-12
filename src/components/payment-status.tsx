@@ -10,6 +10,47 @@ import {
   SETTLED_STATUSES,
   type OrderStatusValue,
 } from '@/lib/order-status';
+import { defineMessages } from '@/i18n/config';
+import { useLocale } from '@/i18n/locale-provider';
+
+const messages = defineMessages({
+  mn: {
+    checkFailed: 'Шалгаж чадсангүй. Түр хүлээгээд дахин оролдоно уу.',
+    checkingPayment: 'Төлбөрийг шалгаж байна…',
+    networkError: 'Сүлжээний алдаа гарлаа. Дахин оролдоно уу.',
+    orderNumber: 'ЗАХИАЛГЫН ДУГААР',
+    pollError: 'Төлөв шинэчлэхэд алдаа гарлаа. Дахин оролдож байна…',
+    viewDetails: 'Дэлгэрэнгүй харах',
+    viewEsim: 'eSIM харах, суулгах',
+    orderAgain: 'Шинээр захиалах',
+    payWithBankApp: 'Банкны аппаар төлөх',
+    scanQr: 'Эсвэл өөр утаснаас QR уншуулах',
+    qrAlt: 'QPay төлбөрийн QR код',
+    payWithLink: 'QPay холбоосоор төлөх',
+    checking: 'Шалгаж байна…',
+    iHavePaid: 'Би төлсөн — шалгах',
+    mockNotice: 'Хөгжүүлэлтийн горим: QPay mock. Доорх товч бодит төлбөр хийхгүй.',
+    mockPay: 'Mock төлбөр хийх',
+  },
+  en: {
+    checkFailed: "Couldn't check the payment. Please wait a moment and try again.",
+    checkingPayment: 'Checking your payment…',
+    networkError: 'Network error. Please try again.',
+    orderNumber: 'ORDER NUMBER',
+    pollError: "Couldn't refresh the status. Retrying…",
+    viewDetails: 'View details',
+    viewEsim: 'View and install eSIM',
+    orderAgain: 'Order again',
+    payWithBankApp: 'Pay with your bank app',
+    scanQr: 'Or scan the QR code from another phone',
+    qrAlt: 'QPay payment QR code',
+    payWithLink: 'Pay via QPay link',
+    checking: 'Checking…',
+    iHavePaid: "I've paid — check now",
+    mockNotice: 'Development mode: QPay mock. The button below makes no real payment.',
+    mockPay: 'Make mock payment',
+  },
+});
 
 interface InvoiceLink {
   name: string;
@@ -62,6 +103,8 @@ function useCountdown(expiresAt: string | null): string | undefined {
 
 export function PaymentStatus(props: PaymentStatusProps) {
   const { publicCode, accessToken, kind } = props;
+  const locale = useLocale();
+  const t = messages[locale];
   const router = useRouter();
   const [status, setStatus] = useState(props.initialStatus);
   const [pollError, setPollError] = useState(false);
@@ -119,13 +162,13 @@ export function PaymentStatus(props: PaymentStatusProps) {
       });
       if (!response.ok) {
         const result: { error?: string } = await response.json().catch(() => ({}));
-        setCheckMessage(result.error ?? 'Шалгаж чадсангүй. Түр хүлээгээд дахин оролдоно уу.');
+        setCheckMessage(result.error ?? t.checkFailed);
         return;
       }
-      setCheckMessage('Төлбөрийг шалгаж байна…');
+      setCheckMessage(t.checkingPayment);
       window.setTimeout(() => void pollStatus(), 1500);
     } catch {
-      setCheckMessage('Сүлжээний алдаа гарлаа. Дахин оролдоно уу.');
+      setCheckMessage(t.networkError);
     } finally {
       setChecking(false);
     }
@@ -139,7 +182,7 @@ export function PaymentStatus(props: PaymentStatusProps) {
   const safeShortUrl =
     props.shortUrl && isSafePaymentLink(props.shortUrl) ? props.shortUrl : null;
   const bankLinks = props.urls.filter((item) => isSafePaymentLink(item.link));
-  const copy = customerStatusCopy(status, kind);
+  const copy = customerStatusCopy(status, kind, locale);
   const tone =
     status === 'PENDING_PAYMENT'
       ? 'bg-warn text-warn-ink'
@@ -151,7 +194,7 @@ export function PaymentStatus(props: PaymentStatusProps) {
     <div className="space-y-6">
       <div className="flex items-start justify-between gap-4 rounded-2xl bg-field p-4">
         <div>
-          <p className="eyebrow text-faint">ЗАХИАЛГЫН ДУГААР</p>
+          <p className="eyebrow text-faint">{t.orderNumber}</p>
           <p className="mt-1 font-mono font-bold">{publicCode}</p>
         </div>
         <p className="text-lg font-bold">{formatPriceMnt(props.priceMnt)}</p>
@@ -167,18 +210,18 @@ export function PaymentStatus(props: PaymentStatusProps) {
         </div>
         <p className="mt-1 text-sm leading-6">{copy.detail}</p>
         {pollError && (
-          <p className="mt-2 text-xs">Төлөв шинэчлэхэд алдаа гарлаа. Дахин оролдож байна…</p>
+          <p className="mt-2 text-xs">{t.pollError}</p>
         )}
       </div>
 
       {status === 'DELIVERED' && (
         <Link className="btn-primary w-full" href={props.orderUrl}>
-          {kind === 'TOPUP' ? 'Дэлгэрэнгүй харах' : 'eSIM харах, суулгах'}
+          {kind === 'TOPUP' ? t.viewDetails : t.viewEsim}
         </Link>
       )}
       {(status === 'EXPIRED' || status === 'REFUNDED') && (
         <Link className="btn-primary w-full" href={props.restartUrl}>
-          Шинээр захиалах
+          {t.orderAgain}
         </Link>
       )}
 
@@ -186,7 +229,7 @@ export function PaymentStatus(props: PaymentStatusProps) {
         <div className="space-y-5">
           {bankLinks.length > 0 && (
             <div>
-              <p className="mb-2 text-sm font-semibold text-[#53665d]">Банкны аппаар төлөх</p>
+              <p className="mb-2 text-sm font-semibold text-[#53665d]">{t.payWithBankApp}</p>
               <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
                 {bankLinks.map((item, index) => (
                   <a
@@ -210,18 +253,18 @@ export function PaymentStatus(props: PaymentStatusProps) {
           {qrImageSource && (
             <div className="text-center">
               <p className="mb-2 text-sm font-semibold text-[#53665d]">
-                Эсвэл өөр утаснаас QR уншуулах
+                {t.scanQr}
               </p>
               <div className="mx-auto grid size-56 place-items-center rounded-2xl border border-[#e5ebe3] bg-white p-3">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img alt="QPay төлбөрийн QR код" className="size-full object-contain" src={qrImageSource} />
+                <img alt={t.qrAlt} className="size-full object-contain" src={qrImageSource} />
               </div>
             </div>
           )}
 
           {safeShortUrl && (
             <a className="btn-secondary w-full" href={safeShortUrl} rel="noreferrer" target="_blank">
-              QPay холбоосоор төлөх
+              {t.payWithLink}
             </a>
           )}
 
@@ -236,7 +279,7 @@ export function PaymentStatus(props: PaymentStatusProps) {
                 })
               }
             >
-              {checking ? 'Шалгаж байна…' : 'Би төлсөн — шалгах'}
+              {checking ? t.checking : t.iHavePaid}
             </button>
             {checkMessage && <p className="mt-2 text-center text-sm text-muted">{checkMessage}</p>}
           </div>
@@ -244,7 +287,7 @@ export function PaymentStatus(props: PaymentStatusProps) {
           {props.isMock && (
             <div className="rounded-2xl border border-dashed border-[#dce4db] p-4">
               <p className="mb-3 text-xs text-faint">
-                Хөгжүүлэлтийн горим: QPay mock. Доорх товч бодит төлбөр хийхгүй.
+                {t.mockNotice}
               </p>
               <button
                 className="btn-secondary w-full"
@@ -252,7 +295,7 @@ export function PaymentStatus(props: PaymentStatusProps) {
                 onClick={() => void requestCheck('/api/qpay/mock-pay', { publicCode, accessToken })}
                 type="button"
               >
-                Mock төлбөр хийх
+                {t.mockPay}
               </button>
             </div>
           )}

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 import { env } from '@/lib/env';
+import type { Locale } from '@/i18n/config';
 import { db } from '@/db';
 import { orders, packages } from '@/db/schema';
 import { getPaymentProvider } from '@/server/qpay';
@@ -26,6 +27,8 @@ export type CheckoutInput =
       customerEmail?: string;
       /** Client-generated 64-hex key; doubles as the order page access token. */
       idempotencyKey: string;
+      /** Language of the customer-facing invoice description (Mongolian by default). */
+      locale?: Locale;
     }
   | {
       kind: 'TOPUP';
@@ -34,6 +37,7 @@ export type CheckoutInput =
       customerPhone: string;
       customerEmail?: string | null;
       idempotencyKey: string;
+      locale?: Locale;
     };
 
 export function buildQPayCallbackUrl(orderId: string): string {
@@ -149,7 +153,9 @@ export async function createCheckoutOrder(
   const description =
     input.kind === 'ESIM'
       ? `Holbo eSIM ${publicCode}`
-      : `Holbo цэнэглэлт ${publicCode}`;
+      : input.locale === 'en'
+        ? `Holbo top-up ${publicCode}`
+        : `Holbo цэнэглэлт ${publicCode}`;
   try {
     const invoice = await getPaymentProvider().createInvoice({
       senderInvoiceNo: orderId.replaceAll('-', ''),
