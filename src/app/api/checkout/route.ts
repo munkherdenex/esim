@@ -7,7 +7,17 @@ export const runtime = 'nodejs';
 const checkoutRequestSchema = z
   .object({
     packageId: z.string().uuid(),
-    customerPhone: z.string().trim().min(8).max(30),
+    // Mongolian mobile numbers are 8 digits; allow an optional +country code
+    // and common separators, but require 8–15 actual digits.
+    customerPhone: z
+      .string()
+      .trim()
+      .max(30)
+      .regex(/^\+?[\d\s()-]+$/)
+      .refine((value) => {
+        const digits = value.replace(/\D/g, '').length;
+        return digits >= 8 && digits <= 15;
+      }),
     customerEmail: z.union([z.literal(''), z.string().trim().email()]).optional(),
     compatibilityConfirmed: z.literal(true),
     idempotencyKey: z.string().regex(/^[a-f0-9]{64}$/i),

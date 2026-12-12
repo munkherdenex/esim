@@ -68,6 +68,8 @@ export function CheckoutForm({ packageId, priceMnt }: CheckoutFormProps) {
           maxLength={30}
           minLength={8}
           name="customerPhone"
+          pattern="\+?[\d\s\(\)\-]{8,30}"
+          title="Зөвхөн тоо оруулна уу. Жишээ: 99112233"
           onChange={(event) => setCustomerPhone(event.target.value)}
           placeholder="Жишээ: 9911 2233"
           required

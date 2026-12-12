@@ -3,7 +3,13 @@ import { db } from '@/db';
 import { packages } from '@/db/schema';
 import { getCountryByCode } from '@/lib/catalog';
 
+const uuidPattern =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export async function getCheckoutPackage(packageId: string) {
+  // Postgres rejects malformed UUIDs with an error; treat them as "not found".
+  if (!uuidPattern.test(packageId)) return undefined;
+
   const [item] = await db
     .select({
       id: packages.id,
