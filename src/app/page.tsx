@@ -1,7 +1,40 @@
-import Link from 'next/link';
 import { CountryCard } from '@/components/country-card';
 import { ShopHeader } from '@/components/shop-header';
+import { SiteFooter } from '@/components/site-footer';
 import { countries } from '@/lib/catalog';
+
+const faqs = [
+  {
+    question: 'eSIM гэж юу вэ?',
+    answer:
+      'Утсанд суурилагдсан дижитал SIM карт. Биет карт солих шаардлагагүй, QR код уншуулж эсвэл кодоор хэдхэн минутад суулгана.',
+  },
+  {
+    question: 'Миний утас eSIM дэмждэг эсэхийг яаж шалгах вэ?',
+    answer:
+      'iPhone: Тохиргоо → Ерөнхий → Тухай хэсэгт EID дугаар харагдвал дэмждэг. Android: *#06# залгаад EID гарч ирвэл дэмждэг. Мөн утас тань операторын түгжээгүй байх ёстой.',
+  },
+  {
+    question: 'Хэзээ суулгах вэ?',
+    answer:
+      'Нислэгээс өмнө, Wi-Fi-тай газар суулгахыг зөвлөж байна. Очсон улсдаа газардсаны дараа eSIM-ээ үүрэн датад сонгож, дата роумингийг асаахад л болно.',
+  },
+  {
+    question: 'Монгол дугаар маань ажиллах уу?',
+    answer:
+      'Тийм. Таны үндсэн SIM утсандаа хэвээр үлдэнэ. eSIM-ийг дата интернетэд ашиглана. Монгол SIM-ийнхээ дата роумингийг унтраавал илүү төлбөр гарахаас сэргийлнэ.',
+  },
+  {
+    question: 'Хятадад Google, Facebook, Instagram ажиллах уу?',
+    answer:
+      'Энэ нь багцаас хамаарна. Эдгээр апп ашиглах боломжтой багцыг багцын карт дээр тусгайлан тэмдэглэсэн байгаа.',
+  },
+  {
+    question: 'Худалдан авсны дараа eSIM-ээ хаанаас олох вэ?',
+    answer:
+      'Төлбөр баталгаажмагц QR код болон суулгах заавар таны хувийн захиалгын хуудсанд гарна. Тэр хуудасны холбоосыг заавал хадгалаарай.',
+  },
+];
 
 const benefits = [
   {
@@ -91,12 +124,32 @@ export default function HomePage() {
         </div>
       </section>
 
-      <footer className="mx-auto flex max-w-6xl flex-col gap-3 px-5 py-7 text-xs text-[#89978e] sm:flex-row sm:items-center sm:justify-between sm:px-8">
-        <Link href="/" className="font-bold tracking-tight text-[#547064]">
-          holbo.
-        </Link>
-        <p>Монгол аялагчдад зориулсан аяллын eSIM.</p>
-      </footer>
+      <section id="faq" className="mx-auto max-w-3xl scroll-mt-8 px-5 py-14 sm:px-8 sm:py-20">
+        <p className="text-xs font-bold uppercase tracking-[0.16em] text-[#6b8c77]">
+          ТҮГЭЭМЭЛ АСУУЛТ
+        </p>
+        <h2 className="mt-2 text-2xl font-bold tracking-[-0.04em] sm:text-3xl">
+          Асуулт байна уу?
+        </h2>
+        <div className="mt-7 divide-y divide-[#e6ebe3] rounded-[24px] border border-[#e6ebe3] bg-white">
+          {faqs.map((faq) => (
+            <details key={faq.question} className="group px-5 py-1 sm:px-6">
+              <summary className="flex cursor-pointer list-none items-center justify-between gap-4 py-4 font-bold marker:hidden [&::-webkit-details-marker]:hidden">
+                {faq.question}
+                <span
+                  aria-hidden="true"
+                  className="grid size-7 shrink-0 place-items-center rounded-full bg-[#f2f6f0] text-[#47705a] transition group-open:rotate-45"
+                >
+                  +
+                </span>
+              </summary>
+              <p className="pb-5 text-sm leading-6 text-[#5c6e63]">{faq.answer}</p>
+            </details>
+          ))}
+        </div>
+      </section>
+
+      <SiteFooter />
     </main>
   );
 }

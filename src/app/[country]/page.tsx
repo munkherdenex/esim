@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { PackageCard } from '@/components/package-card';
 import { ShopHeader } from '@/components/shop-header';
+import { SiteFooter } from '@/components/site-footer';
 import { CountryFlag } from '@/components/country-flag';
 import {
   countries,
@@ -145,6 +146,7 @@ export default async function CountryPage({ params }: CountryPageProps) {
           </p>
         )}
       </section>
+      <SiteFooter />
     </main>
   );
 }

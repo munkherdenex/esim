@@ -20,6 +20,10 @@ const envSchema = z.object({
   RESEND_API_KEY: z.string().min(1).optional(),
   RESEND_FROM_EMAIL: z.string().email().optional(),
   ORDER_TOKEN_ENCRYPTION_KEY: z.string().regex(/^[a-fA-F0-9]{64}$/).optional(),
+  // Customer support contacts shown in the site footer (each optional).
+  SUPPORT_PHONE: z.string().min(1).optional(),
+  SUPPORT_EMAIL: z.string().email().optional(),
+  SUPPORT_FACEBOOK_URL: z.string().url().optional(),
   // Admin panel (all three required together; the panel is disabled otherwise).
   ADMIN_USERNAME: z.string().min(1).optional(),
   ADMIN_PASSWORD_HASH: z
