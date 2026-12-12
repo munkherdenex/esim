@@ -5,6 +5,10 @@ import { eq } from 'drizzle-orm';
 import { EsimActivationCode } from '@/components/esim-activation-code';
 import { OrderStatusRefresh } from '@/components/order-status-refresh';
 import { ShopHeader } from '@/components/shop-header';
+import { SiteFooter } from '@/components/site-footer';
+import { CheckoutSteps } from '@/components/checkout-steps';
+import { SaveLinkCard } from '@/components/save-link-card';
+import { EsimInstallActions } from '@/components/esim-install-actions';
 import { db } from '@/db';
 import { orders, packages } from '@/db/schema';
 import { getCountryByCode } from '@/lib/catalog';
@@ -97,7 +101,10 @@ export default async function OrderPage({
         >
           ← Захиалгын төлөв рүү буцах
         </Link>
-        <div className="mt-8">
+        <div className="mt-6">
+          <CheckoutSteps current={profileIsReady ? 4 : 3} />
+        </div>
+        <div className="mt-7">
           <p className="text-xs font-bold uppercase tracking-[0.16em] text-[#6b8c77]">
             МИНИЙ ESIM
           </p>
@@ -112,8 +119,10 @@ export default async function OrderPage({
         {profileIsReady && order.activationCode && order.qrUrl ? (
           <div className="mt-7 space-y-5">
             <div className="rounded-2xl bg-[#eef7f0] p-4 text-sm font-bold text-[#326348]">
-              Таны eSIM бэлэн боллоо. QR код эсвэл LPA кодоор суулгаарай.
+              ✓ Таны eSIM бэлэн боллоо. Нислэгээс өмнө Wi-Fi-тай газар суулгаарай.
             </div>
+            <EsimInstallActions activationCode={order.activationCode} />
+            <SaveLinkCard />
             {env.ESIM_PROVIDER === 'mock' && (
               <p className="rounded-xl bg-[#fff8ed] px-4 py-3 text-xs leading-5 text-[#785e32]">
                 Хөгжүүлэлтийн mock профайл: бодит операторт холбогдохгүй, идэвхжүүлэх боломжгүй.
@@ -153,9 +162,14 @@ export default async function OrderPage({
                 <li>Цэсний нэр утасны загвараас хамааран өөр байж болно.</li>
               </ol>
             </div>
-            <p className="rounded-2xl bg-[#fff8ed] px-4 py-4 text-sm font-bold text-[#785e32]">
-              Нислэгээс өмнө гэртээ суулгаарай.
-            </p>
+            <div className="rounded-2xl bg-[#fff8ed] px-4 py-4 text-sm leading-6 text-[#785e32]">
+              <p className="font-bold">Очсон улсдаа газардсаны дараа:</p>
+              <ol className="mt-1 list-decimal space-y-1 pl-5">
+                <li>Тохиргоонд энэ eSIM-ийг <strong>Үүрэн дата</strong>-д сонгоно.</li>
+                <li>eSIM дээр <strong>Дата роуминг</strong>-ийг асаана.</li>
+                <li>Монгол SIM-ийнхээ дата роумингийг унтрааж, илүү төлбөрөөс сэргийлнэ.</li>
+              </ol>
+            </div>
           </div>
         ) : (
           <div
@@ -170,6 +184,7 @@ export default async function OrderPage({
           </div>
         )}
       </section>
+      <SiteFooter />
     </main>
   );
 }
