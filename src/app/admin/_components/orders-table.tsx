@@ -27,7 +27,7 @@ export function OrdersTable({
         <tbody className="divide-y divide-slate-100">
           {rows.map((row) => (
             <tr key={row.id} className="hover:bg-slate-50">
-              <td className="px-4 py-2 font-mono text-xs sm:px-2">
+              <td className="whitespace-nowrap px-4 py-2 font-mono text-xs sm:px-2">
                 <Link href={`/admin/orders/${row.id}`} className="font-semibold text-slate-900 hover:underline">
                   {row.publicCode}
                 </Link>

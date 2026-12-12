@@ -13,7 +13,7 @@ const links = [
 export function AdminNav() {
   const pathname = usePathname();
   return (
-    <nav className="flex gap-1 overflow-x-auto">
+    <nav className="flex min-w-0 gap-1 overflow-x-auto">
       {links.map((link) => {
         const active =
           link.href === '/admin' ? pathname === '/admin' : pathname.startsWith(link.href);
@@ -21,7 +21,7 @@ export function AdminNav() {
           <Link
             key={link.href}
             href={link.href}
-            className={`whitespace-nowrap rounded-md px-3 py-1.5 text-sm font-medium ${
+            className={`inline-flex min-h-10 items-center whitespace-nowrap rounded-md px-3 text-sm font-medium ${
               active ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
             }`}
           >

@@ -12,20 +12,28 @@ export default async function AdminPanelLayout({ children }: { children: React.R
   return (
     <>
       <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          <div className="flex items-center gap-4">
-            <Link href="/admin" className="text-base font-semibold tracking-tight">
-              holbo<span className="text-orange-500">.</span> admin
-            </Link>
-            <AdminNav />
+        <div className="mx-auto max-w-7xl px-4 sm:px-6">
+          <div className="flex items-center justify-between gap-3 py-3">
+            <div className="flex min-w-0 items-center gap-4">
+              <Link href="/admin" className="shrink-0 text-base font-semibold tracking-tight">
+                holbo<span className="text-orange-500">.</span> admin
+              </Link>
+              <div className="hidden min-w-0 sm:block">
+                <AdminNav />
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-3 text-sm text-slate-500">
+              <span className="hidden sm:inline">{username}</span>
+              <form action={logoutAction}>
+                <button type="submit" className="min-h-10 rounded-md px-3 text-slate-600 hover:bg-slate-100">
+                  Log out
+                </button>
+              </form>
+            </div>
           </div>
-          <div className="flex items-center gap-3 text-sm text-slate-500">
-            <span className="hidden sm:inline">{username}</span>
-            <form action={logoutAction}>
-              <button type="submit" className="rounded-md px-2 py-1 text-slate-600 hover:bg-slate-100">
-                Log out
-              </button>
-            </form>
+          {/* Phones: the nav gets its own row and scrolls sideways if needed. */}
+          <div className="-mx-4 px-4 pb-2 sm:hidden">
+            <AdminNav />
           </div>
         </div>
         {mockProviders && (
