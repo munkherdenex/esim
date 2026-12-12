@@ -20,6 +20,13 @@ const envSchema = z.object({
   RESEND_API_KEY: z.string().min(1).optional(),
   RESEND_FROM_EMAIL: z.string().email().optional(),
   ORDER_TOKEN_ENCRYPTION_KEY: z.string().regex(/^[a-fA-F0-9]{64}$/).optional(),
+  // Admin panel (all three required together; the panel is disabled otherwise).
+  ADMIN_USERNAME: z.string().min(1).optional(),
+  ADMIN_PASSWORD_HASH: z
+    .string()
+    .regex(/^scrypt:\d+:\d+:\d+:[A-Za-z0-9_-]+:[A-Za-z0-9_-]+$/)
+    .optional(),
+  ADMIN_SESSION_SECRET: z.string().min(32).optional(),
 });
 
 export const env = envSchema
@@ -56,6 +63,24 @@ export const env = envSchema
         path: ['RESEND_FROM_EMAIL'],
         message: 'RESEND_API_KEY and RESEND_FROM_EMAIL must be configured together',
       });
+    }
+    const adminKeys = [
+      'ADMIN_USERNAME',
+      'ADMIN_PASSWORD_HASH',
+      'ADMIN_SESSION_SECRET',
+    ] as const;
+    const configuredAdminKeys = adminKeys.filter((key) => value[key]);
+    if (
+      configuredAdminKeys.length > 0 &&
+      configuredAdminKeys.length < adminKeys.length
+    ) {
+      for (const key of adminKeys.filter((key) => !value[key])) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [key],
+          message: `${key} is required when the admin panel is configured`,
+        });
+      }
     }
     if (value.RESEND_API_KEY && !value.ORDER_TOKEN_ENCRYPTION_KEY) {
       context.addIssue({
