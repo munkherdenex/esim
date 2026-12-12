@@ -3,7 +3,9 @@ import { createEsimProvider } from '@/server/esim';
 import { syncPackages } from '@/server/packages/sync-packages';
 import { getPricingConfig } from '@/server/pricing/get-pricing-config';
 
-export const PACKAGE_SYNC_JOB = 'sync-esim-packages';
+import { PACKAGE_SYNC_JOB } from './names';
+
+export { PACKAGE_SYNC_JOB };
 
 export async function registerPackageSyncJob(boss: PgBoss): Promise<void> {
   await boss.work(PACKAGE_SYNC_JOB, async () => {

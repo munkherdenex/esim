@@ -4,6 +4,7 @@ import { env } from '../src/lib/env';
 import { registerPackageSyncJob } from '../src/server/jobs/package-sync';
 import { registerPaymentJobs } from '../src/server/jobs/payment';
 import { registerFulfillmentJobs } from '../src/server/jobs/fulfillment';
+import { ensureQueues } from '../src/server/jobs/queue';
 
 async function main() {
   const boss = new PgBoss({
@@ -15,6 +16,7 @@ async function main() {
   });
 
   await boss.start();
+  await ensureQueues(boss);
   await registerPackageSyncJob(boss);
   await registerPaymentJobs(boss);
   await registerFulfillmentJobs(boss);

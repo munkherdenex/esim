@@ -6,8 +6,9 @@ import { orderEvents, orders } from '@/db/schema';
 import { and, eq, lte } from 'drizzle-orm';
 import { assertOrderTransition } from '@/server/orders/state-machine';
 
-export const VERIFY_PAYMENT_JOB = 'verify-qpay-payment';
-export const EXPIRE_INVOICES_JOB = 'expire-pending-invoices';
+import { EXPIRE_INVOICES_JOB, VERIFY_PAYMENT_JOB } from './names';
+
+export { EXPIRE_INVOICES_JOB, VERIFY_PAYMENT_JOB };
 
 const verifyPaymentDataSchema = z.object({
   orderId: z.string().uuid(),
