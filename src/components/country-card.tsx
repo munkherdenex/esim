@@ -1,14 +1,24 @@
 import Link from 'next/link';
-import { formatPriceMnt, type Country } from '@/lib/catalog';
+import { countryCopy, formatPriceMnt, type Country } from '@/lib/catalog';
+import { defineMessages } from '@/i18n/config';
+import { getLocale } from '@/i18n/server';
 import { CountryFlag } from './country-flag';
 
-export function CountryCard({
+const messages = defineMessages({
+  mn: { startingAt: 'Эхлэх үнэ' },
+  en: { startingAt: 'From' },
+});
+
+export async function CountryCard({
   country,
   startingPriceMnt,
 }: {
   country: Country;
   startingPriceMnt?: number;
 }) {
+  const locale = await getLocale();
+  const t = messages[locale];
+  const copy = countryCopy(country, locale);
   return (
     <Link
       href={`/${country.slug}`}
@@ -24,18 +34,18 @@ export function CountryCard({
         <CountryFlag code={country.code} className="h-7 w-10" />
       </span>
       <div className="relative mt-auto pt-8">
-        <p className={`text-sm font-bold ${country.accent}`}>{country.tagline}</p>
+        <p className={`text-sm font-bold ${country.accent}`}>{copy.tagline}</p>
         <h2 className="mt-1 text-[27px] font-bold tracking-[-0.04em] text-ink sm:text-3xl">
-          {country.name}
+          {copy.name}
         </h2>
         <p className="mt-2 max-w-xs pr-12 text-sm leading-6 text-[#53665d]">
           {startingPriceMnt !== undefined ? (
             <>
-              Эхлэх үнэ{' '}
+              {t.startingAt}{' '}
               <span className="font-bold text-ink">{formatPriceMnt(startingPriceMnt)}</span>
             </>
           ) : (
-            country.description
+            copy.description
           )}
         </p>
       </div>
