@@ -43,5 +43,8 @@ async function main() {
 
 main().catch((error: unknown) => {
   console.error('Failed to start Holbo worker:', error);
-  process.exitCode = 1;
+  // Exit explicitly: a started pg-boss instance keeps the event loop alive,
+  // which would leave a "running" worker that processes nothing and is never
+  // restarted by the process manager.
+  process.exit(1);
 });
