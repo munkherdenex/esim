@@ -55,15 +55,6 @@ docker compose -f docker-compose.prod.yml --env-file .env.production exec worker
 
 Migrations run before the app starts. To update, `git pull` and run the first command again.
 
-## Before selling for real
-
-- Set real QPay and eSIM Access credentials, and remove `ALLOW_MOCK_PROVIDERS`. Every setting is explained in [`.env.example`](.env.example).
-- eSIM Access has no sandbox: every order spends real balance.
-- Make one small real QPay payment and confirm the order reaches `DELIVERED`. QPay's docs don't show the paid response, and an unexpected one leaves the order unpaid.
-- Set `ESIM_WEBHOOK_SECRET`, then run `npm run esim:webhook:configure` once the site is on HTTPS.
-- If a top-up fails with an unknown result, check the eSIM Access console before retrying, or the customer may be topped up twice.
-- Back up the Postgres database regularly.
-
 ## Project layout
 
 ```
